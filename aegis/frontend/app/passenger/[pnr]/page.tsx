@@ -1,0 +1,324 @@
+"use client";
+import { useParams } from "next/navigation";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { API, api, post } from "@/lib/api";
+import { LANG, SPEECH_LANG, hhmm } from "@/lib/format";
+
+const UI: Record<string, Record<string, string>> = {
+  en: { hello: "Hello", trip: "Your trip", original: "Originally booked", now: "Current itinerary", options: "Other options", accept: "Accept this plan", refund: "Full refund", choose: "Choose", ask: "Ask our assistant", speak: "Tap to speak", seats: "seats", via: "via", msgs: "Messages", confirmed: "Confirmed",
+        listen: "🔊 Listen", stop: "⏹ Stop", delayed: "delayed", on_time: "on time", cancelled: "cancelled", refundReq: "Refund requested", placeholder: "Type your question…", tomorrow: "Tomorrow · hotel & meals included", noChange: "Your trip is on time. No change needed." },
+  hi: { hello: "नमस्ते", trip: "आपकी यात्रा", original: "मूल बुकिंग", now: "वर्तमान यात्रा", options: "अन्य विकल्प", accept: "यह योजना स्वीकार करें", refund: "पूरा रिफ़ंड", choose: "चुनें", ask: "सहायक से पूछें", speak: "बोलने के लिए दबाएँ", seats: "सीटें", via: "होकर", msgs: "संदेश", confirmed: "पक्का",
+        listen: "🔊 सुनें", stop: "⏹ रोकें", delayed: "विलंबित", on_time: "समय पर", cancelled: "रद्द", refundReq: "रिफ़ंड का अनुरोध किया गया", placeholder: "अपना सवाल लिखें…", tomorrow: "कल · होटल और भोजन शामिल", noChange: "आपकी यात्रा समय पर है। कोई बदलाव ज़रूरी नहीं।" },
+  ta: { hello: "வணக்கம்", trip: "உங்கள் பயணம்", original: "முதல் முன்பதிவு", now: "தற்போதைய பயணம்", options: "மற்ற விருப்பங்கள்", accept: "இந்தத் திட்டத்தை ஏற்கவும்", refund: "முழுப் பணம் திருப்பு", choose: "தேர்வு", ask: "உதவியாளரிடம் கேளுங்கள்", speak: "பேச அழுத்தவும்", seats: "இருக்கைகள்", via: "வழியாக", msgs: "செய்திகள்", confirmed: "உறுதி",
+        listen: "🔊 கேளுங்கள்", stop: "⏹ நிறுத்து", delayed: "தாமதம்", on_time: "சரியான நேரம்", cancelled: "ரத்து", refundReq: "பணம் திருப்பக் கோரப்பட்டது", placeholder: "உங்கள் கேள்வியை எழுதுங்கள்…", tomorrow: "நாளை · ஹோட்டல் மற்றும் உணவு உட்பட", noChange: "உங்கள் பயணம் சரியான நேரத்தில் உள்ளது. மாற்றம் தேவையில்லை." },
+  te: { hello: "నమస్కారం", trip: "మీ ప్రయాణం", original: "అసలు బుకింగ్", now: "ప్రస్తుత ప్రయాణం", options: "ఇతర ఎంపికలు", accept: "ఈ ప్రణాళికను అంగీకరించండి", refund: "పూర్తి రీఫండ్", choose: "ఎంచుకోండి", ask: "సహాయకుడిని అడగండి", speak: "మాట్లాడటానికి నొక్కండి", seats: "సీట్లు", via: "మీదుగా", msgs: "సందేశాలు", confirmed: "ఖరారైంది",
+        listen: "🔊 వినండి", stop: "⏹ ఆపు", delayed: "ఆలస్యం", on_time: "సమయానికి", cancelled: "రద్దు", refundReq: "రీఫండ్ అభ్యర్థించారు", placeholder: "మీ ప్రశ్న రాయండి…", tomorrow: "రేపు · హోటల్ మరియు భోజనం సహా", noChange: "మీ ప్రయాణం సమయానికి ఉంది. ఎలాంటి మార్పు అవసరం లేదు." },
+  bn: { hello: "নমস্কার", trip: "আপনার যাত্রা", original: "মূল বুকিং", now: "বর্তমান যাত্রা", options: "অন্যান্য বিকল্প", accept: "এই পরিকল্পনা গ্রহণ করুন", refund: "সম্পূর্ণ রিফান্ড", choose: "বেছে নিন", ask: "সহায়কের কাছে জানতে চান", speak: "বলতে চাপুন", seats: "আসন", via: "হয়ে", msgs: "বার্তা", confirmed: "নিশ্চিত",
+        listen: "🔊 শুনুন", stop: "⏹ থামান", delayed: "বিলম্বিত", on_time: "সময়মতো", cancelled: "বাতিল", refundReq: "রিফান্ডের অনুরোধ করা হয়েছে", placeholder: "আপনার প্রশ্ন লিখুন…", tomorrow: "আগামীকাল · হোটেল ও খাবার সহ", noChange: "আপনার যাত্রা সময়মতো আছে। কোনো পরিবর্তনের দরকার নেই।" },
+  mr: { hello: "नमस्कार", trip: "तुमचा प्रवास", original: "मूळ बुकिंग", now: "सध्याचा प्रवास", options: "इतर पर्याय", accept: "ही योजना स्वीकारा", refund: "पूर्ण परतावा", choose: "निवडा", ask: "सहाय्यकाला विचारा", speak: "बोलण्यासाठी दाबा", seats: "जागा", via: "मार्गे", msgs: "संदेश", confirmed: "निश्चित",
+        listen: "🔊 ऐका", stop: "⏹ थांबवा", delayed: "उशीर", on_time: "वेळेवर", cancelled: "रद्द", refundReq: "परताव्याची विनंती केली", placeholder: "तुमचा प्रश्न लिहा…", tomorrow: "उद्या · हॉटेल व जेवण समाविष्ट", noChange: "तुमचा प्रवास वेळेवर आहे. कोणताही बदल आवश्यक नाही." },
+};
+// quick questions per language (their keywords are understood by the assistant even without Gemini)
+const CHIPS: Record<string, string[]> = {
+  en: ["When do I leave?", "Any train option?", "I want a refund", "Do I get a hotel?"],
+  hi: ["मेरी फ्लाइट कब है?", "कोई ट्रेन विकल्प?", "मुझे रिफंड चाहिए", "होटल मिलेगा?"],
+  ta: ["நான் எப்போது புறப்படுவேன்?", "ரயில் விருப்பம் உண்டா?", "பணம் திரும்ப வேண்டும்", "ஹோட்டல் கிடைக்குமா?"],
+  te: ["నేను ఎప్పుడు బయలుదేరుతాను?", "రైలు ఎంపిక ఉందా?", "నాకు రీఫండ్ కావాలి", "హోటల్ లభిస్తుందా?"],
+  bn: ["আমি কখন রওনা দেব?", "কোনো ট্রেনের বিকল্প আছে?", "আমি রিফান্ড চাই", "হোটেল পাব?"],
+  mr: ["मी कधी निघणार?", "ट्रेनचा पर्याय आहे का?", "मला परतावा हवा आहे", "हॉटेल मिळेल का?"],
+};
+
+// the page already is the self service link, so hide "…refund: http://…" and end the sentence instead
+const stripLink = (s: string) => s.replace(/:?\s*https?:\/\/\S+/g, ".").replace(/\.\s*\./g, ".").replace(/\s+/g, " ").trim();
+
+// pick the best installed voice for a language; Marathi can fall back to a Hindi voice (same Devanagari script)
+function pickVoice(lang: string): { voice: SpeechSynthesisVoice | null; fallback: boolean } {
+  if (typeof window === "undefined" || !window.speechSynthesis) return { voice: null, fallback: false };
+  const voices = window.speechSynthesis.getVoices();
+  const want = (SPEECH_LANG[lang] || "en-IN").toLowerCase();
+  const base = want.split("-")[0];
+  const score = (v: SpeechSynthesisVoice) => (/natural|online|google/i.test(v.name) ? 1 : 0);
+  const best = (list: SpeechSynthesisVoice[]) => list.sort((x, y) => score(y) - score(x))[0] || null;
+  const exact = best(voices.filter((v) => v.lang.toLowerCase().replace("_", "-") === want));
+  if (exact) return { voice: exact, fallback: false };
+  const sameLang = best(voices.filter((v) => v.lang.toLowerCase().startsWith(base)));
+  if (sameLang) return { voice: sameLang, fallback: false };
+  if (base === "mr") {
+    const hi = best(voices.filter((v) => v.lang.toLowerCase().startsWith("hi")));
+    if (hi) return { voice: hi, fallback: true };
+  }
+  return { voice: null, fallback: true };
+}
+
+export default function PassengerPortal() {
+  const params = useParams();
+  const pnr = String(params?.pnr || "").toUpperCase();
+  const [v, setV] = useState<any>(null);
+  const [opts, setOpts] = useState<any[]>([]);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [lang, setLang] = useState("en");
+  const [chat, setChat] = useState<{ who: "me" | "bot"; text: string; src?: string }[]>([]);
+  const [text, setText] = useState("");
+  const [listening, setListening] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+  const [voiceNote, setVoiceNote] = useState<string | null>(null);
+  const [, setVoicesReady] = useState(0);
+  const recRef = useRef<any>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const stopSpeech = () => {
+    if (typeof window !== "undefined") window.speechSynthesis?.cancel();
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current = null;
+    }
+  };
+
+  // voices load asynchronously in Chrome / Edge
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.speechSynthesis) return;
+    const upd = () => setVoicesReady((n) => n + 1);
+    upd();
+    window.speechSynthesis.addEventListener("voiceschanged", upd);
+    return () => {
+      window.speechSynthesis.removeEventListener("voiceschanged", upd);
+      stopSpeech();
+    };
+  }, []);
+  // switching language stops any reading in the old language
+  useEffect(() => {
+    stopSpeech();
+    setSpeaking(false);
+    setVoiceNote(null);
+  }, [lang]);
+
+  const load = useCallback(async () => {
+    try {
+      const view = await api(`/api/passengers/${pnr}`);
+      setV(view);
+      setOpts(await api(`/api/passengers/${pnr}/options`));
+      setErr(null);
+      return view;
+    } catch (e: any) {
+      setErr(e.message);
+    }
+  }, [pnr]);
+
+  useEffect(() => {
+    load().then((view) => view && setLang(view.passenger.lang in UI ? view.passenger.lang : view.passenger.lang || "en"));
+    const iv = setInterval(load, 10000);
+    return () => clearInterval(iv);
+  }, [load]);
+
+  const t = UI[lang] || UI.en;
+  const act = async (body: any, key: string) => {
+    setBusy(key);
+    try {
+      const view = await post(`/api/passengers/${pnr}/choice`, body);
+      setV(view);
+      setOpts(await api(`/api/passengers/${pnr}/options`));
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  // Read aloud in the selected language: the browser's own voice when it has one for that language,
+  // otherwise a natural voice generated by the AEGIS server (never a voice of another language, which
+  // would skip the native script and read only the English words and numbers).
+  const speak = (s: string, onEnd?: () => void) => {
+    const clean = stripLink(s);
+    stopSpeech();
+    setVoiceNote(null);
+    const { voice, fallback } = pickVoice(lang);
+    const synth = typeof window !== "undefined" ? window.speechSynthesis : undefined;
+    if (synth && voice && !fallback) {
+      const u = new SpeechSynthesisUtterance(clean);
+      u.lang = SPEECH_LANG[lang] || "en-IN";
+      u.voice = voice;
+      u.onend = () => onEnd?.();
+      u.onerror = () => onEnd?.();
+      synth.speak(u);
+      return true;
+    }
+    fetch(`${API}/api/tts`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: clean, lang }) })
+      .then((r) => {
+        if (!r.ok) throw new Error(String(r.status));
+        return r.blob();
+      })
+      .then((blob) => {
+        const url = URL.createObjectURL(blob);
+        const audio = new Audio(url);
+        audioRef.current = audio;
+        audio.onended = () => {
+          URL.revokeObjectURL(url);
+          onEnd?.();
+        };
+        audio.onerror = () => onEnd?.();
+        return audio.play();
+      })
+      .catch(() => {
+        setVoiceNote(`Could not read aloud in ${LANG[lang] || lang}: this browser has no ${LANG[lang] || lang} voice and the speech service is unreachable (check the internet). Microsoft Edge has natural voices for all Indian languages.`);
+        onEnd?.();
+      });
+    return true;
+  };
+
+  const send = async (msg: string) => {
+    if (!msg.trim()) return;
+    setChat((c) => [...c, { who: "me", text: msg }]);
+    setText("");
+    try {
+      const r = await post("/api/assistant", { pnr, text: msg, lang });
+      setChat((c) => [...c, { who: "bot", text: r.reply, src: r.source }]);
+      speak(r.reply);
+      // voice rebooking: the assistant's decision is executed like a tap (refund still needs the Refund button)
+      const opt = r.option_index !== null && r.option_index !== undefined ? r.options?.[r.option_index] : null;
+      if (r.intent === "choose" && opt && !v?.locked) {
+        await act({ action: "option", index: opt.index }, `o${opt.index}`);
+        setChat((c) => [...c, { who: "bot", text: `✓ ${t.confirmed}: ${opt.label} ${opt.dep_hhmm} → ${opt.arr_hhmm}` }]);
+      } else if (r.intent === "accept" && !v?.locked) {
+        await act({ action: "accept" }, "accept");
+        setChat((c) => [...c, { who: "bot", text: `✓ ${t.confirmed}` }]);
+      }
+    } catch (e: any) {
+      setErr(e.message);
+    }
+  };
+
+  const listen = () => {
+    const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SR) {
+      setErr("Voice input needs Chrome/Edge (Web Speech API). You can type instead.");
+      return;
+    }
+    if (listening) {
+      recRef.current?.stop();
+      return;
+    }
+    const rec = new SR();
+    rec.lang = SPEECH_LANG[lang] || "en-IN";
+    rec.interimResults = false;
+    rec.onresult = (e: any) => send(e.results[0][0].transcript);
+    rec.onend = () => setListening(false);
+    rec.onerror = () => setListening(false);
+    recRef.current = rec;
+    setListening(true);
+    rec.start();
+  };
+
+  if (err && !v) return <div className="min-h-screen grid place-items-center text-rose-300 p-6">{err} — <a className="underline ml-1" href="/passenger">try another PNR</a></div>;
+  if (!v) return <div className="min-h-screen grid place-items-center text-dim">Loading…</div>;
+
+  const Row = ({ r }: { r: any }) => (
+    <div className="flex items-center gap-3 py-2">
+      <div className="text-xl">{r.mode === "train" ? "🚆" : "✈"}</div>
+      <div className="flex-1">
+        <div className="font-semibold num">{r.number} <span className="text-dim font-normal">{r.origin} → {r.dest}</span></div>
+        <div className="text-[12px] text-dim num">{hhmm(r.dep)} → {hhmm(r.arr)} {r.delay > 0 && <span className="text-amber-300">(+{r.delay} min)</span>}</div>
+      </div>
+      <span className={`chip border ${r.status === "cancelled" ? "border-rose-500/50 text-rose-200" : r.status === "delayed" ? "border-amber-500/50 text-amber-200" : "border-emerald-500/40 text-emerald-200"}`}>{t[r.status] || String(r.status).replace("_", " ")}</span>
+    </div>
+  );
+  const latest = v.notifications?.[v.notifications.length - 1];
+  const message: string = latest ? latest.content_i18n?.[lang] || latest.content : "";
+
+  return (
+    <div className="min-h-screen px-4 py-6 flex justify-center">
+      <div className="w-full max-w-md space-y-4">
+        <div className="flex items-center justify-between">
+          <div>
+            <div className="text-dim text-sm">{t.hello},</div>
+            <div className="text-xl font-bold">{v.passenger.name}</div>
+            <div className="text-[12px] text-dim num">PNR {v.pnr} · {v.origin} → {v.dest} · {v.cls === "J" ? "Business" : "Economy"}
+              {v.passenger.tier !== "none" && <span className="chip ml-1 border border-amber-500/40 text-amber-200">{v.passenger.tier}</span>}</div>
+          </div>
+          <select value={lang} onChange={(e) => setLang(e.target.value)} className="btn !px-2">
+            {Object.entries(LANG).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+          </select>
+        </div>
+
+        {latest && (
+          <div className="panel p-4 border-violet-500/40 slide-in">
+            <div className="panel-h mb-1">{t.msgs} · {latest.channel}</div>
+            <div className="text-[14px] leading-relaxed" lang={lang}>{stripLink(message)}</div>
+            <div className="flex items-center gap-2 mt-3">
+              <button type="button" className={`btn ${speaking ? "btn-danger" : "btn-ai"} !py-1.5`}
+                onClick={() => {
+                  if (speaking) {
+                    stopSpeech();
+                    setSpeaking(false);
+                    return;
+                  }
+                  if (speak(message, () => setSpeaking(false))) setSpeaking(true);
+                }}>
+                {speaking ? t.stop : t.listen}
+              </button>
+              <span className="text-[11px] text-dim">{LANG[lang]}</span>
+            </div>
+            {voiceNote && <div className="text-[11px] text-amber-300 mt-2">{voiceNote}</div>}
+          </div>
+        )}
+
+        <div className="panel p-4">
+          <div className="panel-h">{t.now}</div>
+          {v.current.length ? v.current.map((r: any, i: number) => <Row key={i} r={r} />) : <div className="py-2 text-amber-200">{t.refundReq}</div>}
+          {v.locked && <div className="text-[12px] text-emerald-300 mt-1">✓ {t.confirmed}: {v.choice}</div>}
+          {v.state !== "original" && (
+            <details className="mt-2 text-[12px] text-dim">
+              <summary className="cursor-pointer">{t.original}</summary>
+              {v.original.map((r: any, i: number) => <Row key={i} r={r} />)}
+            </details>
+          )}
+          {!v.locked && (
+            <div className="grid grid-cols-2 gap-2 mt-3">
+              <button className="btn btn-ok" disabled={!!busy} onClick={() => act({ action: "accept" }, "accept")}>{busy === "accept" ? "…" : `✓ ${t.accept}`}</button>
+              <button className="btn" disabled={!!busy} onClick={() => act({ action: "refund" }, "refund")}>{t.refund}</button>
+            </div>
+          )}
+        </div>
+
+        {!v.locked && (
+          <div className="panel p-4">
+            <div className="panel-h mb-1">{t.options}</div>
+            {opts.length === 0 && <div className="text-[13px] text-emerald-300 py-2">{t.noChange}</div>}
+            {opts.map((o) => (
+              <div key={o.index} className="flex items-center gap-3 py-2 border-t border-line/60 first:border-0">
+                <div className="text-xl">{o.mode === "train" ? "🚆" : o.mode === "next_day" ? "🏨" : "✈"}</div>
+                <div className="flex-1">
+                  <div className="font-semibold num">{o.mode === "next_day" ? o.numbers[0] : o.label}</div>
+                  {o.mode === "next_day" && <div className="text-[12px] text-amber-200">{t.tomorrow}</div>}
+                  <div className="text-[12px] text-dim num">{o.dep_hhmm} → {o.arr_hhmm}{o.via.length ? ` · ${t.via} ${o.via.join(", ")}` : ""}{o.mode !== "next_day" ? ` · ${o.seats} ${t.seats}` : ""}</div>
+                </div>
+                <button className="btn btn-primary !py-1.5" disabled={!!busy} onClick={() => act({ action: "option", index: o.index }, `o${o.index}`)}>{busy === `o${o.index}` ? "…" : t.choose}</button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="panel p-4">
+          <div className="panel-h mb-2">{t.ask}</div>
+          <div className="space-y-2 max-h-64 overflow-auto scroll-thin mb-3">
+            {chat.map((c, i) => (
+              <div key={i} className={`text-[13.5px] rounded-xl px-3 py-2 max-w-[85%] ${c.who === "me" ? "ml-auto bg-cyan-500/15 text-cyan-50" : "bg-violet-500/10 border border-violet-500/20"}`}>
+                {c.text}{c.src && c.src !== "rules" && <span className="text-[10px] text-violet-300"> ✦</span>}
+              </div>
+            ))}
+          </div>
+          <div className="flex flex-wrap gap-1.5 mb-2">
+            {(CHIPS[lang] || CHIPS.en).map((s) => (
+              <button key={s} className="chip border border-line text-dim hover:text-white" onClick={() => send(s)}>{s}</button>
+            ))}
+          </div>
+          <form onSubmit={(e) => { e.preventDefault(); send(text); }} className="flex gap-2">
+            <button type="button" onClick={listen} className={`btn ${listening ? "btn-danger blink" : "btn-ai"}`} title={t.speak}>🎙</button>
+            <input value={text} onChange={(e) => setText(e.target.value)} placeholder={t.placeholder} className="flex-1 rounded-lg bg-ink border border-line px-3 py-2 text-sm" />
+            <button className="btn">→</button>
+          </form>
+        </div>
+        {err && <div className="text-rose-300 text-sm">{err}</div>}
+      </div>
+    </div>
+  );
+}
