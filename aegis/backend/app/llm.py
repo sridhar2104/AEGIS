@@ -155,5 +155,24 @@ class LLM:
             self.fallbacks += 1
             return fallback(), "simulated"
 
+    def transcribe(self, audio: bytes, mime: str, lang_name: str) -> tuple[str | None, str]:
+        """Speech-to-text with Gemini (used when the browser's own speech recognition is unavailable)."""
+        if not self.enabled:
+            return None, "unavailable"
+        try:
+            from google.genai import types  # type: ignore
+
+            self.calls += 1
+            prompt = (f"Transcribe what the traveller says in this recording. The expected language is {lang_name}; "
+                      "write it in that language's native script. Return JSON {\"text\": \"...\"}. "
+                      "If nothing intelligible is said, return {\"text\": \"\"}.")
+            contents = [types.Part.from_bytes(data=audio, mime_type=mime), prompt]
+            data = self._parse_json(self._run(settings.model_fast, contents, True, 0.0))
+            return (str(data.get("text") or "").strip() if isinstance(data, dict) else None), "gemini-speech"
+        except Exception as e:
+            log.warning("Gemini transcription failed (%s)", e)
+            self.fallbacks += 1
+            return None, "unavailable"
+
 
 llm = LLM()

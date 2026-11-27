@@ -1,61 +1,75 @@
 "use client";
-import { AGENT_COLOR, SEV_STYLE, STATUS_STYLE, hhmm } from "@/lib/format";
+import { hhmm } from "@/lib/format";
+
+const STATUS_WORDS: Record<string, [string, string]> = {
+  detecting: ["AEGIS is analysing", "text-act"], detected: ["AEGIS is analysing", "text-act"], analysing: ["AEGIS is analysing", "text-act"],
+  planning: ["Building recovery plans", "text-act"], replanning: ["Re-planning", "text-act"], executing: ["Carrying out the plan", "text-act"],
+  awaiting_approval: ["Waiting for your approval", "text-caution"], recovering: ["Plan running", "text-ok"],
+  resolved: ["Resolved", "text-dim"], rejected: ["Handled manually", "text-dim"], closing: ["Closing", "text-dim"],
+};
+const SEVERITY: Record<string, string> = { critical: "text-warn", high: "text-caution", medium: "text-cautionfg", low: "text-dim" };
+const ICON = (d: any) =>
+  d.kind === "weather" ? "⛈" : d.kind === "status" ? (d.segment ? "🚆" : "🛫")
+    : d.profile === "air_closure" ? "🌊" : d.profile === "aircraft_grounded" ? "✈" : "🚦";
 
 export function DisruptionList({ live, selected, onSelect }: { live: any; selected: string | null; onSelect: (id: string) => void }) {
   const ds = (Object.values(live.disruptions || {}) as any[]).sort((a, b) => (b.detected_ts || 0) - (a.detected_ts || 0));
   return (
-    <div className="panel p-4">
-      <div className="flex items-center justify-between mb-3">
-        <span className="panel-h">Disruptions</span>
-        <span className="text-[11px] text-dim">{ds.length} total</span>
-      </div>
-      {ds.length === 0 && (
-        <div className="text-sm text-dim py-6 text-center">
-          Network nominal. Inject a <b className="text-slate-300">thunderstorm</b> or <b className="text-slate-300">signal failure</b> — the Sentinel agent will detect it from the live feed.
-        </div>
-      )}
-      <div className="space-y-2 max-h-[230px] overflow-auto scroll-thin pr-1">
-        {ds.map((d) => (
-          <button key={d.id} onClick={() => onSelect(d.id)}
-            className={`w-full text-left rounded-xl border p-3 transition slide-in ${selected === d.id ? "border-cyan-500/60 bg-cyan-500/5" : "border-line hover:border-slate-600"}`}>
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-base">{d.kind === "weather" ? "⛈" : d.profile === "air_closure" ? "🌊" : d.profile === "aircraft_grounded" ? "✈" : "🛠"}</span>
-              <span className="font-semibold text-sm">{d.title}</span>
-            </div>
-            <div className="mt-1.5 flex flex-wrap gap-1.5 items-center">
-              {d.severity && <span className={`chip border ${SEV_STYLE[d.severity]}`}>{d.severity.toUpperCase()}</span>}
-              <span className={`chip border ${STATUS_STYLE[d.status] || "border-line"} ${d.status === "awaiting_approval" ? "glow" : ""}`}>{(d.status || "").replace("_", " ")}</span>
-              {d.revision > 1 && <span className="chip border border-fuchsia-500/40 text-fuchsia-200 bg-fuchsia-500/10">rev {d.revision}</span>}
-              {d.start != null && <span className="text-[11px] text-dim num">{hhmm(d.start)}–{hhmm((d.start || 0) + (d.est_duration || 0))} · P90 {d.p90_duration}m</span>}
-            </div>
-            {d.impact_summary && <div className="mt-1.5 text-[12px] text-dim leading-snug">{d.impact_summary}</div>}
-          </button>
-        ))}
-      </div>
-    </div>
+    <section className="panel p-4" aria-labelledby="events-h">
+      <h2 id="events-h" className="panel-h mb-2">Events</h2>
+      {ds.length === 0 && <p className="text-[13px] text-dim py-2">No disruptions. Simulate one above and watch AEGIS pick it up from the feed.</p>}
+      <ul className="divide-y divide-line max-h-[330px] overflow-auto scroll-thin -mx-1">
+        {ds.map((d) => {
+          const [word, tone] = STATUS_WORDS[d.status] || [String(d.status || "").replace("_", " "), "text-dim"];
+          const active = selected === d.id;
+          return (
+            <li key={d.id}>
+              <button onClick={() => onSelect(d.id)} aria-current={active}
+                className={`w-full text-left px-2 py-2.5 rounded-lg transition-colors ${active ? "bg-panel2 ring-1 ring-act/50" : "hover:bg-hover"}`}>
+                <div className="flex gap-2.5">
+                  <span aria-hidden="true" className="text-[17px] leading-6">{ICON(d)}</span>
+                  <div className="min-w-0">
+                    <div className="font-bold text-[14px] leading-snug">{d.title}</div>
+                    <div className={`text-[13px] font-bold ${tone}`}>{word}{d.revision > 1 ? `, revision ${d.revision}` : ""}</div>
+                    <div className="text-[12.5px] text-dim leading-snug mt-0.5">
+                      {d.severity && <span className={`${SEVERITY[d.severity] || ""} capitalize`}>{d.severity}</span>}
+                      {d.start != null && <span className="num">{d.severity ? ", " : ""}{hhmm(d.start)} to {hhmm((d.start || 0) + (d.est_duration || 0))}</span>}
+                      {d.p90_duration ? <span> (could run to {hhmm((d.start || 0) + d.p90_duration)})</span> : null}
+                    </div>
+                  </div>
+                </div>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }
 
 export function TracePanel({ live }: { live: any }) {
   const traces = live.traces || [];
   return (
-    <div className="panel p-4 flex flex-col min-h-0">
-      <div className="flex items-center justify-between mb-2">
-        <span className="panel-h">Agent reasoning trace</span>
-        <span className="text-[11px] text-dim">LangGraph · {traces.length} steps</span>
+    <section className="panel p-4 flex flex-col xl:h-[560px]" aria-labelledby="trace-h">
+      <div className="flex items-baseline justify-between mb-1">
+        <h2 id="trace-h" className="panel-h">What the agents are doing</h2>
+        <span className="text-[12px] text-dim">{traces.length} steps</span>
       </div>
-      <div className="flex-1 overflow-auto scroll-thin space-y-1.5 pr-1 max-h-[300px]">
-        {traces.length === 0 && <div className="text-sm text-dim py-4">Agents idle — watching weather &amp; asset-health streams…</div>}
+      <p className="text-[12.5px] text-dim mb-2"><span className="text-ai">✦</span> marks a step reasoned by Gemini</p>
+      <ol className="flex-1 overflow-auto scroll-thin space-y-2.5 pr-1 max-h-[420px] xl:max-h-none">
+        {traces.length === 0 && <li className="text-[13px] text-dim py-2">Watching weather, flight status and track sensors.</li>}
         {traces.map((t: any, i: number) => (
-          <div key={i} className={`text-[12.5px] leading-snug border-l-2 pl-2.5 py-0.5 slide-in ${t.level === "error" ? "border-rose-500" : t.level === "warn" ? "border-amber-500" : "border-line"}`}>
-            <span className={`font-semibold ${AGENT_COLOR[t.agent] || "text-slate-200"}`}>{t.agent}</span>
-            {t.source && t.source !== "rules" && <span className="chip ml-1.5 !py-0 border border-violet-500/40 text-violet-200 bg-violet-500/10">✦ {t.source}</span>}
-            <span className="text-dim num text-[10.5px] ml-1.5">{new Date(t.ts * 1000).toLocaleTimeString()}</span>
-            <div className="text-slate-300">{t.message}</div>
-          </div>
+          <li key={i} className={`text-[13px] leading-snug border-l-2 pl-3 ${t.level === "error" ? "border-warn" : t.level === "warn" ? "border-caution" : t.source && t.source !== "rules" ? "border-ai/60" : "border-line"}`}>
+            <div className="flex items-baseline gap-2">
+              <span className="font-bold text-fg">{t.agent}</span>
+              {t.source && t.source !== "rules" && <span className="text-ai text-[12px]" title={t.source}>✦</span>}
+              <span className="num text-[11.5px] text-dim ml-auto">{new Date(t.ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</span>
+            </div>
+            <div className="text-fg2">{t.message}</div>
+          </li>
         ))}
-      </div>
-    </div>
+      </ol>
+    </section>
   );
 }
 

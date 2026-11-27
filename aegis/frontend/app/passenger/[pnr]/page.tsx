@@ -3,6 +3,7 @@ import { useParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { API, api, post } from "@/lib/api";
 import { LANG, SPEECH_LANG, hhmm } from "@/lib/format";
+import ThemeToggle from "@/components/ThemeToggle";
 
 const UI: Record<string, Record<string, string>> = {
   en: { hello: "Hello", trip: "Your trip", original: "Originally booked", now: "Current itinerary", options: "Other options", accept: "Accept this plan", refund: "Full refund", choose: "Choose", ask: "Ask our assistant", speak: "Tap to speak", seats: "seats", via: "via", msgs: "Messages", confirmed: "Confirmed",
@@ -30,6 +31,33 @@ const CHIPS: Record<string, string[]> = {
 
 // the page already is the self service link, so hide "…refund: http://…" and end the sentence instead
 const stripLink = (s: string) => s.replace(/:?\s*https?:\/\/\S+/g, ".").replace(/\.\s*\./g, ".").replace(/\s+/g, " ").trim();
+
+// recorded audio (webm/ogg) -> 16 kHz mono 16-bit WAV, base64; used by the AEGIS speech fallback
+async function toWavBase64(blob: Blob): Promise<string> {
+  const Ctx = (window as any).AudioContext || (window as any).webkitAudioContext;
+  const ctx = new Ctx();
+  const audio: AudioBuffer = await ctx.decodeAudioData(await blob.arrayBuffer());
+  ctx.close();
+  const rate = 16000;
+  const off = new OfflineAudioContext(1, Math.max(1, Math.ceil(audio.duration * rate)), rate);
+  const src = off.createBufferSource();
+  src.buffer = audio;
+  src.connect(off.destination);
+  src.start();
+  const pcm = (await off.startRendering()).getChannelData(0);
+  const view = new DataView(new ArrayBuffer(44 + pcm.length * 2));
+  const str = (o: number, t: string) => [...t].forEach((c, i) => view.setUint8(o + i, c.charCodeAt(0)));
+  str(0, "RIFF"); view.setUint32(4, 36 + pcm.length * 2, true); str(8, "WAVE"); str(12, "fmt ");
+  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+  view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+  str(36, "data"); view.setUint32(40, pcm.length * 2, true);
+  for (let i = 0; i < pcm.length; i++) view.setInt16(44 + i * 2, Math.max(-1, Math.min(1, pcm[i])) * 0x7fff, true);
+  const bytes = new Uint8Array(view.buffer);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+const MIC_BLOCKED = "Microphone is blocked. Click the icon at the left of the address bar, allow Microphone for this site, then tap 🎙 again.";
 
 // pick the best installed voice for a language; Marathi can fall back to a Hindi voice (same Devanagari script)
 function pickVoice(lang: string): { voice: SpeechSynthesisVoice | null; fallback: boolean } {
@@ -60,7 +88,9 @@ export default function PassengerPortal() {
   const [lang, setLang] = useState("en");
   const [chat, setChat] = useState<{ who: "me" | "bot"; text: string; src?: string }[]>([]);
   const [text, setText] = useState("");
-  const [listening, setListening] = useState(false);
+  const [mic, setMic] = useState<{ state: "idle" | "listening" | "recording" | "thinking"; note?: string }>({ state: "idle" });
+  const listening = mic.state !== "idle";
+  const mediaRef = useRef<MediaRecorder | null>(null);
   const [speaking, setSpeaking] = useState(false);
   const [voiceNote, setVoiceNote] = useState<string | null>(null);
   const [, setVoicesReady] = useState(0);
@@ -105,7 +135,7 @@ export default function PassengerPortal() {
   }, [pnr]);
 
   useEffect(() => {
-    load().then((view) => view && setLang(view.passenger.lang in UI ? view.passenger.lang : view.passenger.lang || "en"));
+    load(); // the page always opens in English; the traveller can switch language with the selector
     const iv = setInterval(load, 10000);
     return () => clearInterval(iv);
   }, [load]);
@@ -187,25 +217,111 @@ export default function PassengerPortal() {
     }
   };
 
-  const listen = () => {
+  // AEGIS speech fallback: record a short clip and let Gemini transcribe it (any browser, all six languages)
+  const startRecording = (stream: MediaStream, note?: string) => {
+    let rec: MediaRecorder;
+    try {
+      rec = new MediaRecorder(stream);
+    } catch {
+      stream.getTracks().forEach((t) => t.stop());
+      setMic({ state: "idle", note: "This browser can't record audio. Please type your question." });
+      return;
+    }
+    const chunks: Blob[] = [];
+    rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+    rec.onstop = async () => {
+      clearTimeout(timer);
+      stream.getTracks().forEach((t) => t.stop());
+      setMic({ state: "thinking", note: "Understanding what you said…" });
+      try {
+        const wav = await toWavBase64(new Blob(chunks, { type: rec.mimeType }));
+        const r = await post("/api/transcribe", { audio_base64: wav, mime: "audio/wav", lang });
+        if (r.text) {
+          setMic({ state: "idle" });
+          send(r.text);
+        } else setMic({ state: "idle", note: "I didn't catch that. Tap 🎙 and try again, a little closer to the microphone." });
+      } catch (e: any) {
+        setMic({ state: "idle", note: e.message || "Speech recognition failed. Please type your question." });
+      }
+    };
+    mediaRef.current = rec;
+    rec.start();
+    const timer = setTimeout(() => rec.state === "recording" && rec.stop(), 12000);
+    setMic({ state: "recording", note: note || `Recording in ${LANG[lang]}. Tap 🎙 again when you finish (12 s max).` });
+  };
+
+  const listen = async () => {
+    if (mic.state === "listening") return recRef.current?.stop();
+    if (mic.state === "recording") return mediaRef.current?.stop();
+    if (mic.state === "thinking") return;
+    // 1. ask for the microphone first, so a blocked or missing mic gets a clear message
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (e: any) {
+      const name = e?.name || "";
+      setMic({
+        state: "idle",
+        note: name === "NotAllowedError" || name === "SecurityError" ? MIC_BLOCKED
+          : name === "NotFoundError" ? "No microphone found. Connect one, or type your question."
+          : name === "NotReadableError" ? "The microphone is being used by another app. Close it and try again."
+          : `Microphone unavailable (${name || e}). You can type your question.`,
+      });
+      return;
+    }
     const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (!SR) {
-      setErr("Voice input needs Chrome/Edge (Web Speech API). You can type instead.");
-      return;
-    }
-    if (listening) {
-      recRef.current?.stop();
-      return;
-    }
+    if (!SR) return startRecording(stream);
+    stream.getTracks().forEach((t) => t.stop());
+    // 2. the browser's own recogniser: live words in the box, sends when you stop talking
     const rec = new SR();
     rec.lang = SPEECH_LANG[lang] || "en-IN";
-    rec.interimResults = false;
-    rec.onresult = (e: any) => send(e.results[0][0].transcript);
-    rec.onend = () => setListening(false);
-    rec.onerror = () => setListening(false);
+    rec.interimResults = true;
+    rec.continuous = false;
+    let finalText = "";
+    let lastInterim = "";
+    let switched = false;
+    rec.onresult = (e: any) => {
+      let interim = "";
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        if (e.results[i].isFinal) finalText += e.results[i][0].transcript;
+        else interim += e.results[i][0].transcript;
+      }
+      lastInterim = interim;
+      setText(finalText + interim);
+    };
+    rec.onerror = async (e: any) => {
+      const code = e.error;
+      // the browser's speech service is unreachable or doesn't know this language: switch to AEGIS speech
+      if (["network", "language-not-supported", "service-not-allowed"].includes(code)) {
+        switched = true;
+        try {
+          startRecording(await navigator.mediaDevices.getUserMedia({ audio: true }),
+            `The browser's speech service isn't available (${code}), so AEGIS is listening instead. Speak now, then tap 🎙.`);
+        } catch {
+          setMic({ state: "idle", note: MIC_BLOCKED });
+        }
+        return;
+      }
+      const note = code === "no-speech" ? "I didn't hear anything. Tap 🎙 and start speaking straight away."
+        : code === "audio-capture" ? "No microphone found. Connect one, or type your question."
+        : code === "not-allowed" ? MIC_BLOCKED
+        : code === "aborted" ? undefined : `Voice input stopped (${code}). Tap 🎙 to try again.`;
+      setMic({ state: "idle", note });
+    };
+    rec.onend = () => {
+      if (switched) return;
+      setMic((m) => (m.state === "listening" ? { state: "idle" } : m));
+      // Chrome often ends short phrases without marking them final: use what was heard
+      const heard = (finalText + lastInterim).trim();
+      if (heard) send(heard);
+    };
     recRef.current = rec;
-    setListening(true);
-    rec.start();
+    setMic({ state: "listening", note: `Listening in ${LANG[lang]}… speak now. Tap 🎙 to stop.` });
+    try {
+      rec.start();
+    } catch {
+      startRecording(await navigator.mediaDevices.getUserMedia({ audio: true }));
+    }
   };
 
   if (err && !v) return <div className="min-h-screen grid place-items-center text-rose-300 p-6">{err} — <a className="underline ml-1" href="/passenger">try another PNR</a></div>;
@@ -234,9 +350,12 @@ export default function PassengerPortal() {
             <div className="text-[12px] text-dim num">PNR {v.pnr} · {v.origin} → {v.dest} · {v.cls === "J" ? "Business" : "Economy"}
               {v.passenger.tier !== "none" && <span className="chip ml-1 border border-amber-500/40 text-amber-200">{v.passenger.tier}</span>}</div>
           </div>
-          <select value={lang} onChange={(e) => setLang(e.target.value)} className="btn !px-2">
+          <div className="flex items-center gap-1.5">
+          <ThemeToggle />
+          <select value={lang} onChange={(e) => setLang(e.target.value)} className="btn !px-2" aria-label="Language">
             {Object.entries(LANG).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
           </select>
+          </div>
         </div>
 
         {latest && (
@@ -308,14 +427,18 @@ export default function PassengerPortal() {
           </div>
           <div className="flex flex-wrap gap-1.5 mb-2">
             {(CHIPS[lang] || CHIPS.en).map((s) => (
-              <button key={s} className="chip border border-line text-dim hover:text-white" onClick={() => send(s)}>{s}</button>
+              <button key={s} className="chip border border-line text-dim hover:text-fg" onClick={() => send(s)}>{s}</button>
             ))}
           </div>
           <form onSubmit={(e) => { e.preventDefault(); send(text); }} className="flex gap-2">
-            <button type="button" onClick={listen} className={`btn ${listening ? "btn-danger blink" : "btn-ai"}`} title={t.speak}>🎙</button>
+            <button type="button" onClick={listen} className={`btn ${listening ? "btn-danger" : "btn-ai"}`} title={t.speak}
+              aria-label={listening ? "Stop listening" : "Speak your question"} aria-pressed={listening}>
+              <span aria-hidden="true" className={mic.state === "listening" || mic.state === "recording" ? "blink" : ""}>{mic.state === "thinking" ? "…" : "🎙"}</span>
+            </button>
             <input value={text} onChange={(e) => setText(e.target.value)} placeholder={t.placeholder} className="flex-1 rounded-lg bg-ink border border-line px-3 py-2 text-sm" />
             <button className="btn">→</button>
           </form>
+          {mic.note && <p role="status" aria-live="polite" className={`text-[13px] mt-2 ${mic.state === "idle" ? "text-cautionfg" : "text-actfg"}`}>{mic.note}</p>}
         </div>
         {err && <div className="text-rose-300 text-sm">{err}</div>}
       </div>

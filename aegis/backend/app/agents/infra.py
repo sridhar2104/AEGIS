@@ -114,6 +114,10 @@ def _repair_window(cause: dict, crew: dict | None, location: str, parts: dict) -
 def triage(twin, event: dict, hint_fault: str | None = None) -> dict | None:
     world = twin.world
     now = twin.sim_now()
+    if event["kind"] == "status":
+        bus.trace(AGENT, "Status-feed event: no weather or equipment fault behind the delays, so no work order is needed",
+                  disruption_id=event["id"])
+        return None
     if event["kind"] == "weather":
         # post-storm airside inspection work order (runway / FOD) gates reopening
         asset = next(a for a in world["assets"] if a["id"] == f"RWY-{event['station']}-28") if any(

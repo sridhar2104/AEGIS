@@ -3,11 +3,12 @@ import { useEffect, useMemo, useState } from "react";
 import { post } from "@/lib/api";
 import { hhmm, inr, n, pct } from "@/lib/format";
 
-const PLAN_COLORS = ["#22d3ee", "#a78bfa", "#34d399"];
+// series colours come from the theme (deeper shades in light mode)
+const PLAN_COLORS = ["var(--plan-a)", "var(--plan-b)", "var(--plan-c)"];
 
 function Radar({ plans }: { plans: any[] }) {
   const axes = plans[0] ? Object.keys(plans[0].radar || {}) : [];
-  const R = 92;
+  const R = 76; // leaves room for the longest axis labels at either side
   const cx = 120;
   const cy = 112;
   const pt = (i: number, v: number) => {
@@ -15,23 +16,26 @@ function Radar({ plans }: { plans: any[] }) {
     return [cx + Math.cos(a) * R * (v / 100), cy + Math.sin(a) * R * (v / 100)];
   };
   return (
-    <svg viewBox="0 0 240 228" className="w-full max-w-[280px]">
+    <svg viewBox="-40 -14 320 254" className="w-full max-w-[340px] mx-auto" role="img" aria-label="Radar chart comparing the plans on cost, passengers, crew and operations, CO2 and confidence">
       {[25, 50, 75, 100].map((r) => (
-        <polygon key={r} points={axes.map((_, i) => pt(i, r).join(",")).join(" ")} fill="none" stroke="#1e293b" />
+        <polygon key={r} points={axes.map((_, i) => pt(i, r).join(",")).join(" ")} fill="none" style={{ stroke: "var(--color-track)" }} />
       ))}
       {axes.map((a, i) => {
         const [x, y] = pt(i, 118);
         const [lx, ly] = pt(i, 100);
         return (
           <g key={a}>
-            <line x1={cx} y1={cy} x2={lx} y2={ly} stroke="#1e293b" />
-            <text x={x} y={y + 3} textAnchor="middle" fontSize="9.5" fill="#94a3b8">{a}</text>
+            <line x1={cx} y1={cy} x2={lx} y2={ly} style={{ stroke: "var(--color-track)" }} />
+            {/* labels on the left/right edge anchor inward so long words are never clipped */}
+            <text x={x} y={y + 3} textAnchor={x < cx - 10 ? "end" : x > cx + 10 ? "start" : "middle"} fontSize="13" style={{ fill: "var(--color-fg2)" }}>
+              {a.charAt(0).toUpperCase() + a.slice(1)}
+            </text>
           </g>
         );
       })}
       {plans.map((p, k) => (
         <polygon key={p.id} points={axes.map((a, i) => pt(i, p.radar[a]).join(",")).join(" ")}
-          fill={PLAN_COLORS[k]} fillOpacity={p.recommended ? 0.22 : 0.08} stroke={PLAN_COLORS[k]} strokeWidth={p.recommended ? 2.2 : 1.2} />
+          style={{ fill: PLAN_COLORS[k], stroke: PLAN_COLORS[k] }} fillOpacity={p.recommended ? 0.22 : 0.08} strokeWidth={p.recommended ? 2.2 : 1.2} />
       ))}
     </svg>
   );
@@ -42,16 +46,16 @@ function ConfRing({ value, color }: { value: number; color: string }) {
   const c = 2 * Math.PI * r;
   return (
     <svg viewBox="0 0 52 52" className="w-14 h-14">
-      <circle cx="26" cy="26" r={r} stroke="#1e293b" strokeWidth="5" fill="none" />
-      <circle cx="26" cy="26" r={r} stroke={color} strokeWidth="5" fill="none" strokeDasharray={`${c * value} ${c}`} strokeLinecap="round" transform="rotate(-90 26 26)" />
-      <text x="26" y="30" textAnchor="middle" fontSize="12" fontWeight="700" fill="#e2e8f0">{Math.round(value * 100)}</text>
+      <circle cx="26" cy="26" r={r} style={{ stroke: "var(--color-track)" }} strokeWidth="5" fill="none" />
+      <circle cx="26" cy="26" r={r} style={{ stroke: color }} strokeWidth="5" fill="none" strokeDasharray={`${c * value} ${c}`} strokeLinecap="round" transform="rotate(-90 26 26)" />
+      <text x="26" y="30" textAnchor="middle" fontSize="13" fontWeight="700" style={{ fontFamily: "var(--font-display)", fill: "var(--color-fg)" }}>{Math.round(value * 100)}</text>
     </svg>
   );
 }
 
 const KPI_ROWS: [string, string, (k: any) => string][] = [
   ["Direct cost", "direct_cost", (k) => inr(k.direct_cost)],
-  ["Passenger-delay minutes", "pax_delay_minutes", (k) => n(k.pax_delay_minutes)],
+  ["Passenger delay (minutes)", "pax_delay_minutes", (k) => n(k.pax_delay_minutes)],
   ["Stranded overnight", "stranded_overnight", (k) => n(k.stranded_overnight)],
   ["Re-accommodated same day", "rebooked_same_day", (k) => n(k.rebooked_same_day)],
   ["Missed connections unprotected", "missed_unprotected", (k) => n(k.missed_unprotected)],
@@ -59,9 +63,10 @@ const KPI_ROWS: [string, string, (k: any) => string][] = [
   ["Crew breaches unresolved", "crew_unresolved", (k) => n(k.crew_unresolved)],
   ["Reserve crews used", "reserves_used", (k) => n(k.reserves_used)],
   ["Rail / partner moves", "rail_transfers", (k) => `${n(k.rail_transfers)} / ${n(k.interline)}`],
-  ["Priority pax protected", "priority_protected_pct", (k) => `${k.priority_protected_pct}%`],
+  ["Priority passengers protected", "priority_protected_pct", (k) => `${k.priority_protected_pct}%`],
   ["CO₂ vs schedule", "co2_delta_t", (k) => `${k.co2_delta_t > 0 ? "+" : ""}${k.co2_delta_t} t`],
 ];
+const PRIMARY = new Set(["direct_cost", "pax_delay_minutes", "stranded_overnight", "rebooked_same_day", "cancellations", "priority_protected_pct"]);
 const LOWER_BETTER = new Set(["direct_cost", "pax_delay_minutes", "stranded_overnight", "missed_unprotected", "cancellations", "crew_unresolved", "reserves_used", "co2_delta_t"]);
 
 export default function PlansPanel({ live, did, onError }: { live: any; did: string | null; onError: (e: string) => void }) {
@@ -130,15 +135,15 @@ export default function PlansPanel({ live, did, onError }: { live: any; did: str
       {/* headline */}
       <div className="flex flex-wrap items-start gap-3 justify-between">
         <div className="max-w-[980px]">
-          <div className="text-[11px] text-dim uppercase tracking-widest">Revision {payload.revision} · {awaiting ? "awaiting controller approval" : d.status}</div>
-          <div className="text-[15px] mt-1 text-slate-200"><span className="text-violet-300 font-semibold">✦ Critic:</span> {payload.headline}</div>
+          <div className="text-[13px] text-dim">Revision {payload.revision}, {awaiting ? "waiting for your approval" : String(d.status).replace("_", " ")}</div>
+          <p className="text-[16px] mt-1 text-fg max-w-[80ch]"><span className="text-ai font-bold">✦ AEGIS recommends:</span> {payload.headline}</p>
         </div>
-        {awaiting && <span className="chip border border-amber-400/60 bg-amber-500/15 text-amber-200 glow">⏸ Human approval required</span>}
+        {awaiting && <span className="chip border border-caution/70 bg-caution/10 text-caution">Your approval is needed</span>}
       </div>
 
       {diff && (
-        <div className="rounded-xl border border-fuchsia-500/40 bg-fuchsia-500/5 p-3 text-sm slide-in">
-          <b className="text-fuchsia-200">What changed (rev {diff.previous_revision} → {payload.revision}):</b>{" "}
+        <div className="rounded-xl border border-ai/40 bg-ai/5 p-3 text-[14px] slide-in">
+          <b className="text-aifg">What changed since revision {diff.previous_revision}:</b>{" "}
           window now {hhmm(d.start)}–{hhmm(d.start + d.est_duration)}.{" "}
           Recommended {diff.strategy_changed ? <b>switches from {diff.previous_label} · {diff.previous_title} to {diff.new_label}</b> : <>stays <b>{diff.new_label}</b></>}.{" "}
           Cost <b className={diff.cost_delta <= 0 ? "text-emerald-300" : "text-rose-300"}>{diff.cost_delta <= 0 ? "−" : "+"}{inr(Math.abs(diff.cost_delta))}</b>,{" "}
@@ -153,56 +158,69 @@ export default function PlansPanel({ live, did, onError }: { live: any; did: str
           {plans.map((p, k) => {
             const isActive = payload.active_plan === p.id || p.status === "approved";
             return (
-              <div key={p.id} className={`rounded-2xl border p-4 flex flex-col gap-3 ${p.recommended ? "border-cyan-400/60 bg-cyan-500/[0.04]" : "border-line"} ${isActive ? "ring-2 ring-emerald-400/60" : ""}`}>
+              <div key={p.id} className={`rounded-xl border p-4 flex flex-col gap-3 ${p.recommended ? "border-ai/60 bg-ai/[0.05]" : "border-line"} ${isActive ? "ring-2 ring-ok/60" : ""}`}>
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <div className="flex items-center gap-2">
                       <span className="h-7 w-7 rounded-lg grid place-items-center font-black text-ink" style={{ background: PLAN_COLORS[k] }}>{p.label}</span>
-                      <span className="font-semibold">{p.title}</span>
+                      <span className="font-bold text-[16px]">{p.title}</span>
                     </div>
-                    <div className="text-[12px] text-dim mt-1">{p.tagline}</div>
+                    <div className="text-[13px] text-dim mt-1">{p.tagline}</div>
                     <div className="flex gap-1.5 mt-2 flex-wrap">
-                      {p.recommended && <span className="chip border border-cyan-400/60 text-cyan-200 bg-cyan-500/10">★ AI recommended</span>}
-                      {p.pareto && <span className="chip border border-line text-slate-300">Pareto-optimal</span>}
-                      {isActive && <span className="chip border border-emerald-400/60 text-emerald-200 bg-emerald-500/10">✓ ACTIVE</span>}
+                      {p.recommended && <span className="chip border border-ai/60 text-aifg bg-ai/10">✦ Recommended</span>}
+                      {p.pareto && <span className="chip border border-line text-fg2" title="No other plan is better on every measure">Pareto-optimal</span>}
+                      {isActive && <span className="chip border border-ok/60 text-okfg bg-ok/10">✓ Running</span>}
                       {p.status === "superseded" && <span className="chip border border-line text-dim">superseded</span>}
                     </div>
                   </div>
                   <div className="text-center">
                     <ConfRing value={p.confidence?.score || 0} color={PLAN_COLORS[k]} />
-                    <div className="text-[10px] text-dim -mt-0.5">confidence</div>
+                    <div className="text-[12px] text-dim -mt-0.5">confidence</div>
                   </div>
                 </div>
 
                 <div className="space-y-1">
                   {Object.entries(p.confidence?.components || {}).map(([c, v]: any) => (
-                    <div key={c} className="flex items-center gap-2 text-[11px]">
-                      <span className={`w-[132px] ${p.confidence.weakest === c ? "text-amber-300" : "text-dim"}`}>{c.replace(/_/g, " ")}</span>
-                      <div className="flex-1 h-1.5 rounded bg-slate-800"><div className="h-1.5 rounded" style={{ width: `${v * 100}%`, background: PLAN_COLORS[k] }} /></div>
+                    <div key={c} className="flex items-center gap-2 text-[12px]">
+                      <span className={`w-[140px] ${p.confidence.weakest === c ? "text-caution" : "text-dim"}`} title={p.confidence.weakest === c ? "Weakest part of this score" : undefined}>{c.replace(/_/g, " ")}</span>
+                      <div className="flex-1 h-1.5 rounded bg-track"><div className="h-1.5 rounded" style={{ width: `${v * 100}%`, background: PLAN_COLORS[k] }} /></div>
                       <span className="num w-8 text-right">{Math.round(v * 100)}</span>
                     </div>
                   ))}
                 </div>
 
-                <table className="w-full text-[12px]">
+                <table className="w-full text-[13.5px]">
                   <tbody>
-                    {KPI_ROWS.map(([label, key, fmt]) => (
-                      <tr key={key} className="border-t border-line/60">
-                        <td className="py-1 text-dim">{label}</td>
-                        <td className={`py-1 text-right num ${plans.length > 1 && (p.kpis?.[key] ?? 0) === best[key] ? "text-emerald-300 font-semibold" : ""}`}>{fmt(p.kpis)}</td>
+                    {KPI_ROWS.filter(([, key]) => PRIMARY.has(key)).map(([label, key, fmt]) => (
+                      <tr key={key} className="border-t border-line/70">
+                        <td className="py-1.5 text-dim">{label}</td>
+                        <td className={`py-1.5 text-right num ${plans.length > 1 && (p.kpis?.[key] ?? 0) === best[key] ? "text-ok font-bold" : ""}`}>{fmt(p.kpis)}</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
+                <details className="text-[12.5px] -mt-1">
+                  <summary className="cursor-pointer text-dim hover:text-fg">More figures</summary>
+                  <table className="w-full mt-1">
+                    <tbody>
+                      {KPI_ROWS.filter(([, key]) => !PRIMARY.has(key)).map(([label, key, fmt]) => (
+                        <tr key={key} className="border-t border-line/60">
+                          <td className="py-1 text-dim">{label}</td>
+                          <td className={`py-1 text-right num ${plans.length > 1 && (p.kpis?.[key] ?? 0) === best[key] ? "text-ok" : ""}`}>{fmt(p.kpis)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </details>
 
-                <div className="text-[12.5px] text-slate-300 leading-snug">{p.explanation}</div>
-                <div className="grid grid-cols-2 gap-2 text-[11.5px]">
-                  <ul className="space-y-0.5">{(p.pros || []).map((x: string) => <li key={x} className="text-emerald-300">+ {x}</li>)}</ul>
-                  <ul className="space-y-0.5">{(p.cons || []).map((x: string) => <li key={x} className="text-rose-300">− {x}</li>)}</ul>
+                <p className="text-[13.5px] text-fg leading-snug">{p.explanation}</p>
+                <div className="grid grid-cols-2 gap-3 text-[12.5px]">
+                  <ul className="space-y-1">{(p.pros || []).map((x: string) => <li key={x} className="text-okfg"><span className="text-ok">+</span> {x}</li>)}</ul>
+                  <ul className="space-y-1">{(p.cons || []).map((x: string) => <li key={x} className="text-warnfg"><span className="text-warn">−</span> {x}</li>)}</ul>
                 </div>
 
-                <button className="text-left text-[11.5px] text-cyan-300 hover:underline" onClick={() => setExpanded(expanded === p.id ? null : p.id)}>
-                  {expanded === p.id ? "Hide" : "Show"} actions &amp; cost breakdown ({Object.entries(p.action_counts || {}).filter(([, v]: any) => v).map(([kk, v]) => `${v} ${kk.replace("_", " ")}`).join(", ")})
+                <button className="text-left text-[12.5px] text-act hover:underline" onClick={() => setExpanded(expanded === p.id ? null : p.id)} aria-expanded={expanded === p.id}>
+                  {expanded === p.id ? "Hide the actions and costs" : "Show the actions and costs"}
                 </button>
                 {expanded === p.id && (
                   <div className="space-y-2 slide-in">
@@ -224,10 +242,10 @@ export default function PlansPanel({ live, did, onError }: { live: any; did: str
                 <div className="mt-auto pt-1">
                   {awaiting ? (
                     <button className={`btn w-full ${p.recommended ? "btn-ok" : ""}`} disabled={!!busy} onClick={() => decide({ action: "approve", plan_id: p.id, reason: p.recommended ? "AI recommendation accepted" : "Controller override" }, p.id)}>
-                      {busy === p.id ? "Executing…" : p.recommended ? `✓ Approve ${p.label} & notify travellers` : `Approve ${p.label} (override)`}
+                      {busy === p.id ? "Approving…" : p.recommended ? `Approve plan ${p.label} and notify travellers` : `Approve plan ${p.label} instead`}
                     </button>
                   ) : (
-                    <div className="text-[11px] text-dim text-center">{isActive ? "Executed · travellers notified" : p.status}</div>
+                    <div className="text-[13px] text-dim text-center">{isActive ? "Approved and running. Travellers have been told." : String(p.status).replace("_", " ")}</div>
                   )}
                 </div>
               </div>
@@ -237,8 +255,9 @@ export default function PlansPanel({ live, did, onError }: { live: any; did: str
 
         {/* right rail: radar, weights, protect, ask */}
         <div className="space-y-3">
-          <div className="rounded-2xl border border-line p-3">
-            <div className="panel-h mb-1">Trade-off radar</div>
+          <div className="rounded-xl border border-line p-3">
+            <div className="panel-h">How the plans compare</div>
+            <p className="text-[12px] text-dim mb-1">Further from the centre is better. No plan wins on every axis.</p>
             <Radar plans={plans} />
             <div className="flex justify-center gap-3 text-[11px]">
               {plans.map((p, k) => <span key={p.id} style={{ color: PLAN_COLORS[k] }}>■ {p.label} {p.title}</span>)}
@@ -246,52 +265,52 @@ export default function PlansPanel({ live, did, onError }: { live: any; did: str
           </div>
 
           {awaiting && (
-            <div className="rounded-2xl border border-line p-3 space-y-2">
-              <div className="panel-h">Controller priorities</div>
+            <div className="rounded-xl border border-line p-3 space-y-2">
+              <div className="panel-h">Your priorities</div>
               {Object.keys(weights).map((w) => (
                 <div key={w} className="flex items-center gap-2 text-[12px]">
                   <span className="w-20 capitalize text-dim">{w === "ops" ? "crew & ops" : w === "co2" ? "CO₂" : w}</span>
-                  <input type="range" min={0} max={80} value={weights[w]} onChange={(e) => setWeights({ ...weights, [w]: Number(e.target.value) })} className="flex-1" />
+                  <input type="range" aria-label={`Weight for ${w === "ops" ? "crew and operations" : w}`} min={0} max={80} value={weights[w]} onChange={(e) => setWeights({ ...weights, [w]: Number(e.target.value) })} className="flex-1" />
                   <span className="num w-8 text-right">{weights[w]}</span>
                 </div>
               ))}
-              <div className="panel-h pt-1">Protect flights (never cancel)</div>
+              <div className="panel-h pt-1">Flights that must not be cancelled</div>
               <div className="flex flex-wrap gap-1.5 max-h-24 overflow-auto scroll-thin">
                 {candidates.map((t: any) => (
                   <button key={t.id} onClick={() => setProtect((p) => (p.includes(t.id) ? p.filter((x) => x !== t.id) : [...p, t.id]))}
-                    className={`chip border ${protect.includes(t.id) ? "border-cyan-400/70 bg-cyan-500/15 text-cyan-100" : "border-line text-dim"}`}>
+                    className={`chip border ${protect.includes(t.id) ? "border-act/70 bg-act/15 text-actfg" : "border-line text-dim"}`}>
                     {t.number} {t.origin}→{t.dest}
                   </button>
                 ))}
               </div>
-              <button className="btn btn-ai w-full" disabled={!!busy}
+              <button className="btn btn-primary w-full" disabled={!!busy}
                 onClick={() => decide({ action: "modify", protect, weights: Object.fromEntries(Object.entries(weights).map(([k, v]) => [k, v / 100])) }, "modify")}>
                 {busy === "modify" ? "Re-planning…" : "↻ Re-plan with my constraints"}
               </button>
               <div className="flex gap-2">
-                <input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Reason (for audit)" className="flex-1 rounded-lg bg-ink border border-line px-2 py-1.5 text-[12px]" />
-                <button className="btn btn-danger" disabled={!!busy} onClick={() => decide({ action: "reject", reason: reason || "Manual handling" }, "reject")}>Reject</button>
+                <input value={reason} onChange={(e) => setReason(e.target.value)} aria-label="Reason for rejecting, kept in the audit trail" name="reject-reason" autoComplete="off" placeholder="Reason for the audit trail…" className="flex-1 rounded-lg bg-ink border border-line px-2 py-1.5 text-[12px]" />
+                <button className="btn btn-danger" disabled={!!busy} onClick={() => { if (window.confirm("Reject all plans and handle this event manually? AEGIS will keep the current state.")) decide({ action: "reject", reason: reason || "Manual handling" }, "reject"); }}>Reject plans</button>
               </div>
             </div>
           )}
 
-          <div className="rounded-2xl border border-line p-3">
-            <div className="panel-h mb-2">Ask the explainer</div>
+          <div className="rounded-xl border border-line p-3">
+            <div className="panel-h mb-2">Ask AEGIS why</div>
             <div className="space-y-2 max-h-56 overflow-auto scroll-thin text-[12.5px] pr-1">
               {chat.map((c, i) => (
                 <div key={i} className="space-y-1">
-                  <div className="text-cyan-200">› {c.q}</div>
-                  <div className="text-slate-300 bg-violet-500/5 border border-violet-500/20 rounded-lg p-2">{c.a}{c.src && c.src !== "rules" && <span className="text-violet-300 text-[10px]"> ✦ {c.src}</span>}</div>
+                  <div className="text-act">{c.q}</div>
+                  <div className="text-fg bg-ai/5 border border-ai/25 rounded-lg p-2">{c.a}{c.src && c.src !== "rules" && <span className="text-ai text-[11px]"> ✦</span>}</div>
                 </div>
               ))}
             </div>
             <div className="flex flex-wrap gap-1.5 my-2">
               {["Why not plan A?", "Why not plan B?", "How confident is the recommendation?", "What happens to crew?"].map((s) => (
-                <button key={s} className="chip border border-line text-dim hover:text-white" onClick={() => ask(s)}>{s}</button>
+                <button key={s} className="chip border border-line text-dim hover:text-fg" onClick={() => ask(s)}>{s}</button>
               ))}
             </div>
             <form onSubmit={(e) => { e.preventDefault(); ask(q); }} className="flex gap-2">
-              <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Ask about trade-offs…" className="flex-1 rounded-lg bg-ink border border-line px-2 py-1.5 text-[12px]" />
+              <input value={q} onChange={(e) => setQ(e.target.value)} aria-label="Ask AEGIS about the trade-offs" name="ask-aegis" autoComplete="off" placeholder="For example, why not plan B…" className="flex-1 rounded-lg bg-ink border border-line px-2 py-1.5 text-[12px]" />
               <button className="btn" disabled={busy === "ask"}>{busy === "ask" ? "…" : "Ask"}</button>
             </form>
           </div>

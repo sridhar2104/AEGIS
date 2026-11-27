@@ -17,6 +17,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
@@ -44,6 +45,28 @@ _routes: dict[str, dict | None] = {}     # callsign -> route info (None = unknow
 _pending: set[str] = set()
 _pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="adsbdb")
 _token: dict = {"value": None, "exp": 0.0}
+# heading history per aircraft (one sample per OpenSky refresh) → holding-pattern detection near Delhi
+_track: dict[str, deque] = {}
+HUB = (28.56, 77.10)
+
+
+def _turned(icao: str) -> float:
+    """Total degrees turned across the recent heading samples (a holding pattern keeps turning)."""
+    h = list(_track.get(icao, ()))
+    tot = 0.0
+    for (_, a), (_, b) in zip(h, h[1:]):
+        d = abs(b - a) % 360
+        tot += min(d, 360 - d)
+    return tot
+
+
+def _is_holding(f: dict) -> bool:
+    h = _track.get(f["icao24"])
+    if not h or len(h) < 4 or f["on_ground"] or (f["alt_ft"] or 99999) > 22000:
+        return False
+    if h[-1][0] - h[0][0] < 120:  # need at least 2 minutes of history
+        return False
+    return _haversine_km(f["lat"], f["lon"], *HUB) <= 70 and _turned(f["icao24"]) >= 300
 
 
 def _get_json(url: str, headers: dict | None = None, timeout: float = 10) -> dict | None:
@@ -133,7 +156,8 @@ def _decorate(f: dict) -> dict:
     rt = _routes.get(f["callsign"]) or {}
     out = {**f, "type": ac.get("icao_type") or ac.get("type"), "type_full": ac.get("type"), "registration": ac.get("registration"),
            "airline": rt.get("airline") or AIRLINES.get((f["callsign"] or "")[:3]), "flight": rt.get("flight"),
-           "origin": rt.get("origin"), "destination": rt.get("destination"), "eta": None, "eta_min": None}
+           "origin": rt.get("origin"), "destination": rt.get("destination"), "eta": None, "eta_min": None,
+           "holding": _is_holding(f)}
     dst = rt.get("destination")
     if dst and dst.get("lat") is not None and f["speed_kt"] and f["speed_kt"] > 60 and not f["on_ground"]:
         km = _haversine_km(f["lat"], f["lon"], dst["lat"], dst["lon"])
@@ -170,6 +194,10 @@ def get_live_flights(force: bool = False) -> dict:
         if not fresh or force:
             try:
                 _cache.update(data=_fetch_states(), ts=time.time(), error=None)
+                t_now = _cache["data"]["time"] or time.time()
+                for f in _cache["data"]["flights"]:
+                    if not f["on_ground"]:
+                        _track.setdefault(f["icao24"], deque(maxlen=8)).append((t_now, f["heading"] or 0))
             except Exception as e:  # rate-limited / offline: keep serving last good data
                 _cache["error"] = str(e)
                 _cache["ts"] = time.time() - TTL + 15  # retry in ~15 s, not on every request
@@ -186,6 +214,9 @@ def get_live_flights(force: bool = False) -> dict:
         "stale": _cache["error"] is not None, "error": _cache["error"],
         "count": len(out), "airborne": sum(1 for f in out if not f["on_ground"]),
         "enriched": sum(1 for f in out if f["type"] or f["origin"]), "flights": out,
+        # flight-status signal from real data: aircraft circling near Delhi (airport congestion / flow control)
+        "holding": [{"callsign": f["callsign"] or f["icao24"], "alt_ft": f["alt_ft"], "turned_deg": round(_turned(f["icao24"]))}
+                    for f in out if f["holding"]],
     }
 
 

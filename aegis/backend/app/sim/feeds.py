@@ -7,6 +7,7 @@ import random
 import time
 import urllib.request
 
+from .. import engine
 from ..config import settings
 
 BASE_WEATHER = {
@@ -39,6 +40,16 @@ SCENARIOS = {
     "engine_fault_del": {
         "title": "Engine alert: EGT margin eroding on a Delhi based A320",
         "kind": "asset", "asset": "AC-ENG-DEL", "fault": "bleed_valve",
+    },
+    # status-feed events: no weather, no failed sensor; only the flight / train status feed shows trouble
+    "departures_late_del": {
+        "title": "Flight status feed: Delhi departures starting to report delays",
+        "kind": "status", "mode": "flight", "station": "DEL", "delay": 55, "key": "status:flight:DEL",
+    },
+    "trains_late_ndls_cnb": {
+        "title": "Train status feed: Lucknow-line trains reporting late between Delhi and Kanpur",
+        "kind": "status", "mode": "train", "seg": engine.seg_key("NDLS", "CNB"), "delay": 50,
+        "key": "status:train:" + engine.seg_key("NDLS", "CNB"),
     },
 }
 UPDATES = {
@@ -86,6 +97,50 @@ def weather_tick(twin) -> None:
         twin.weather[code] = w
 
 
+def _train_segment(t: dict, now: float, delay: float) -> str | None:
+    """Section of line the train is on now (or next, if it has not left yet)."""
+    segs = t.get("segments") or []
+    for a, b, t_in, t_out in segs:
+        if t_in + delay <= now < t_out + delay:
+            return engine.seg_key(a, b)
+    upcoming = [s for s in segs if s[2] + delay > now]
+    return engine.seg_key(upcoming[0][0], upcoming[0][1]) if upcoming else None
+
+
+def status_tick(twin) -> list[dict]:
+    """Flight / train status feed: every departing flight and running train reports its current delay.
+    `unexplained` is the part of the delay no known disruption accounts for: that is what the Sentinel watches."""
+    now = twin.sim_now()
+    est = twin.effective_est()
+    overrides = getattr(twin, "status_override", {})
+    feed = []
+    for tid, t in twin.world["trips"].items():
+        e = est[tid]
+        if e["status"] == "cancelled":
+            continue
+        if t["mode"] == "flight":
+            if not (now - 10 <= e["dep"] <= now + 150):
+                continue
+            seg = None
+        else:
+            if not (e["dep"] - 20 <= now <= e["arr"]):
+                continue
+            seg = _train_segment(t, now, e.get("delay", 0) or 0)
+        extra = 0.0
+        for o in overrides.values():
+            ramp = min(o["delay"], o["delay"] * 0.25 * (time.time() - o["since"]) / 2.0)  # builds up over ~8 s
+            if o["mode"] == "flight" and t["mode"] == "flight" and t["origin"] == o["station"]:
+                extra = max(extra, ramp)
+            if o["mode"] == "train" and t["mode"] == "train" and seg == o["seg"]:
+                extra = max(extra, ramp)
+        unexplained = extra + random.uniform(0, 9)  # everyday noise of a few minutes
+        feed.append({"trip": tid, "number": t["number"], "mode": t["mode"], "origin": t["origin"], "dest": t["dest"],
+                     "seg": seg, "planned_delay": round(e.get("delay", 0) or 0),
+                     "reported_delay": round((e.get("delay", 0) or 0) + unexplained), "unexplained": round(unexplained)})
+    twin.status_feed = feed
+    return feed
+
+
 def asset_tick(twin) -> list[dict]:
     """Emit one telemetry reading per asset; degrading assets drift toward failure."""
     readings = []
@@ -123,6 +178,9 @@ def inject(twin, name: str) -> dict:
     sc = SCENARIOS[name]
     if sc["kind"] == "weather":
         twin.weather_override[sc["station"]] = dict(sc["weather"])
+    elif sc["kind"] == "status":
+        twin.status_override[sc["key"]] = {"mode": sc["mode"], "station": sc.get("station"), "seg": sc.get("seg"),
+                                           "delay": sc["delay"], "since": time.time()}
     else:
         twin.asset_modes[sc["asset"]] = {"mode": "degrading", "since": time.time(), "fault": sc["fault"]}
         if sc.get("weather"):  # e.g. heavy rain that comes with runway flooding

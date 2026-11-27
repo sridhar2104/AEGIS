@@ -7,6 +7,8 @@ JSON. Rules alone are a complete fallback.
 from __future__ import annotations
 
 import json
+from collections import defaultdict
+from statistics import median
 
 from ..bus import bus
 from ..data.seed import AIRPORTS, RAIL
@@ -55,7 +57,55 @@ def detect(twin) -> list[dict]:
             signals.append({"kind": "asset", "key": key, "asset": a, "z": round(z, 1),
                             "series": [round(x, 3) for x in hist[-20:]],
                             "rules": [f"{a['metric']} deviates >15% from nominal {nominal}{a['unit']}", f"z-score {z:.1f}"]})
+    signals += _status_signals(twin)
     return signals
+
+
+LATE_MIN = 25  # a trip is "late" when the status feed reports this much delay no known disruption explains
+
+
+def _status_signals(twin) -> list[dict]:
+    """Flight / train status feed rules: several departures from one airport, or several trains on one
+    section of line, all reporting unexplained delay at the same time."""
+    feed = getattr(twin, "status_feed", []) or []
+    out = []
+    groups = defaultdict(list)
+    for r in feed:
+        if r["unexplained"] < LATE_MIN:
+            continue
+        if r["mode"] == "flight":
+            groups[("flight", r["origin"])].append(r)
+        elif r.get("seg"):
+            groups[("train", r["seg"])].append(r)
+    for (mode, where), late in groups.items():
+        need = 3 if mode == "flight" else 2
+        key = f"status:{mode}:{where}"
+        if len(late) < need or key in twin.active_keys:
+            continue
+        med = round(median(r["unexplained"] for r in late))
+        what = "departures from " + where if mode == "flight" else "trains on " + where.replace("|", "–")
+        out.append({"kind": "status", "mode": mode, "key": key, "where": where, "late": late[:10], "median": med,
+                    "rules": [f"{len(late)} {what} reporting ≥{LATE_MIN} min late on the {mode} status feed",
+                              f"median unexplained delay {med} min"]})
+    return out
+
+
+def _status_fallback(sig: dict) -> dict:
+    n, med = len(sig["late"]), sig["median"]
+    dur = clamp(med * 1.8, 45, 150)
+    sev = "high" if n >= 5 or med >= 45 else "medium"
+    numbers = ", ".join(r["number"] for r in sig["late"][:5])
+    if sig["mode"] == "flight":
+        summary = (f"Flight status feed: {n} departures from {sig['where']} are reporting a median {med} min delay "
+                   f"with no weather or equipment fault behind it ({numbers}). Likely air traffic flow control or "
+                   f"ground congestion; treat as reduced departure capacity for about {round(dur)} min.")
+    else:
+        summary = (f"Train status feed: {n} trains on {sig['where'].replace('|', '–')} are running a median {med} min "
+                   f"late ({numbers}). Likely slow running or path congestion on the section; regulate trains "
+                   f"for about {round(dur)} min.")
+    return {"severity": sev, "est_duration_min": round(dur / 5) * 5, "p90_duration_min": round(dur * 1.4 / 5) * 5,
+            "confidence": 0.74, "summary": summary,
+            "operational_impact": "capacity_reduction" if sig["mode"] == "flight" else "corridor_block"}
 
 
 def _weather_fallback(sig: dict, now: float) -> dict:
@@ -113,7 +163,18 @@ def _asset_fallback(sig: dict) -> dict:
 
 def classify(twin, sig: dict, did: str | None = None) -> dict:
     now = twin.sim_now()
-    if sig["kind"] == "weather":
+    if sig["kind"] == "status":
+        fb = lambda: _status_fallback(sig)  # noqa: E731
+        rows = [{k: r[k] for k in ("number", "origin", "dest", "reported_delay", "unexplained")} for r in sig["late"]]
+        prompt = (
+            "You are the duty manager of an Indian airline and rail operations control centre. The "
+            f"{sig['mode']} status feed shows trips running late with no known weather or equipment cause.\n"
+            f"Where: {sig['where']}. Current sim time {hhmm(now)}. Late trips: {json.dumps(rows)}\nRules fired: {sig['rules']}\n"
+            "Return JSON: {\"severity\": \"low|medium|high|critical\", \"est_duration_min\": int (how long the congestion lasts, 30-180), "
+            "\"p90_duration_min\": int, \"confidence\": float 0-1, \"summary\": \"2 sentences for controllers, name the likely cause\", "
+            "\"operational_impact\": \"capacity_reduction|corridor_block\"}"
+        )
+    elif sig["kind"] == "weather":
         fb = lambda: _weather_fallback(sig, now)  # noqa: E731
         prompt = (
             "You are an aviation operations meteorologist for an Indian airline OCC. Classify this disruption.\n"
@@ -146,7 +207,23 @@ def classify(twin, sig: dict, did: str | None = None) -> dict:
     p90 = max(dur, float(data.get("p90_duration_min", rule["p90_duration_min"])))
 
     did = did or new_id("DSR")
-    if sig["kind"] == "weather":
+    if sig["kind"] == "status":
+        if sig["mode"] == "flight":
+            st = sig["where"]
+            city = AIRPORTS.get(st, (st,))[0]
+            ev = {"id": did, "kind": "status", "title": f"{city} departures backing up (flight status feed)", "station": st,
+                  "city": city, "segment": None, "reason_key": "congestion", "profile": "air_closure"}
+        else:
+            a, b = sig["where"].split("|")
+            seg = ["NDLS", "CNB"] if {a, b} == {"NDLS", "CNB"} else [a, b]
+            city = RAIL.get(seg[0], (seg[0],))[0]
+            ev = {"id": did, "kind": "status", "title": f"Trains running late, {seg[0]}–{seg[1]} (train status feed)",
+                  "station": seg[0], "city": city, "segment": seg, "reason_key": "congestion", "profile": "rail_block"}
+        # flights: the congestion affects departures from now on; trains: the delays began building while the
+        # late trains were already on the section, so the window opens ~45 min back to include them
+        ev.update(start=round(now if sig["mode"] == "flight" else now - 45), readings={"late": [{k: r[k] for k in ("number", "reported_delay", "unexplained")} for r in sig["late"]],
+                                              "median": sig["median"]})
+    elif sig["kind"] == "weather":
         st = sig["station"]
         ev = {"id": did, "kind": "weather", "title": f"Severe thunderstorm — {AIRPORTS[st][0]} runway closure",
               "station": st, "city": AIRPORTS[st][0], "segment": None, "reason_key": "thunderstorm", "profile": "air_closure",

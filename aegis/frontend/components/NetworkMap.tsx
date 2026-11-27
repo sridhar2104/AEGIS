@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { API } from "@/lib/api";
+import { useTheme } from "./ThemeToggle";
 import { hhmm } from "@/lib/format";
 
 const H = 560;
@@ -21,6 +22,28 @@ function makeBox(view: View, W: number): Box {
   const spanDeg = (((mercY(v.lat[1]) - mercY(v.lat[0])) * W) / H) * (180 / Math.PI);
   return { lat: v.lat, lon: [v.lon0 - spanDeg / 2, v.lon0 + spanDeg / 2], W, tileZ: v.tileZ };
 }
+// free camera for zoom & pan: centre longitude (deg), centre Mercator-y (rad), visible Mercator-y span (rad)
+type Cam = { lon: number; my: number; span: number };
+const invMercY = (y: number) => (Math.atan(Math.sinh(y)) * 180) / Math.PI;
+const SPAN_MIN = 0.012; // ≈ 0.7° of latitude: airport level
+const SPAN_MAX = 0.75;  // a little wider than all of India
+function camOf(view: View): Cam {
+  const v = VIEWS[view];
+  const a = mercY(v.lat[0]);
+  const b = mercY(v.lat[1]);
+  return { lon: v.lon0, my: (a + b) / 2, span: b - a };
+}
+function boxOf(c: Cam, W: number): Box {
+  const lonSpan = (((c.span * W) / H) * 180) / Math.PI;
+  const tileZ = Math.max(3, Math.min(12, Math.round(Math.log2((360 / lonSpan) * (W / 256))) + 1));
+  return { lat: [invMercY(c.my - c.span / 2), invMercY(c.my + c.span / 2)], lon: [c.lon - lonSpan / 2, c.lon + lonSpan / 2], W, tileZ };
+}
+const clampCam = (c: Cam): Cam => ({
+  span: Math.min(SPAN_MAX, Math.max(SPAN_MIN, c.span)),
+  lon: Math.min(98, Math.max(62, c.lon)),
+  my: Math.min(mercY(38), Math.max(mercY(2), c.my)),
+});
+
 function proj(b: Box, lat: number, lon: number) {
   return {
     x: ((lon - b.lon[0]) / (b.lon[1] - b.lon[0])) * b.W,
@@ -95,7 +118,7 @@ function TagLabel({ x, y, lines, color = "#f1f5f9", s = 1 }: { x: number; y: num
   const fs = 11.5 / s;
   return (
     <text x={x + 12 / s} y={y - (lines.length - 1) * fs * 0.6} fontSize={fs} fontWeight={700} fill={color}
-      style={{ paintOrder: "stroke", stroke: "#020617", strokeWidth: 3.2 / s, strokeLinejoin: "round" }} className="num pointer-events-none">
+      style={{ paintOrder: "stroke", stroke: "var(--map-halo)", strokeWidth: 3.2 / s, strokeLinejoin: "round" }} className="num pointer-events-none">
       {lines.map((l, i) => <tspan key={i} x={x + 12 / s} dy={i === 0 ? 0 : fs * 1.15}>{l}</tspan>)}
     </text>
   );
@@ -113,8 +136,55 @@ export default function NetworkMap({ live, focus }: { live: any; focus?: string 
     ro.observe(el);
     return () => ro.disconnect();
   }, [!!snap]);
-  const box = makeBox(view, W);
-  const [source, setSource] = useState<"sim" | "live">("sim");
+  const theme = useTheme();
+  const tone = theme === "light" ? "Light" : "Dark"; // Esri Canvas basemap to match the theme
+  const [cam, setCam] = useState<Cam | null>(null); // null = use the selected preset view
+  const goView = (v: View) => {
+    setCam(null);
+    setView(v);
+  };
+  const box = cam ? boxOf(cam, W) : makeBox(view, W);
+  // zoom level used for icon sizes and label density (behaves like the nearest preset)
+  const span = (cam ?? camOf(view)).span;
+  const zv: View = span > 0.25 ? "india" : span > 0.07 ? "north" : "delhi";
+  const svgRef = useRef<SVGSVGElement>(null);
+  const drag = useRef<{ x: number; y: number; cam: Cam; moved: boolean } | null>(null);
+  const suppressClick = useRef(false);
+  // pointer position in map (viewBox) units
+  const toMap = (clientX: number, clientY: number) => {
+    const r = svgRef.current!.getBoundingClientRect();
+    return { x: ((clientX - r.left) / r.width) * W, y: ((clientY - r.top) / r.height) * H };
+  };
+  // zoom by `factor` (<1 zooms in) keeping the point under (px, py) fixed
+  const zoomAt = (factor: number, px?: number, py?: number) => {
+    setCam((c0) => {
+      const c = c0 ?? camOf(view);
+      const next = Math.min(SPAN_MAX, Math.max(SPAN_MIN, c.span * factor));
+      if (px === undefined || py === undefined) return clampCam({ ...c, span: next });
+      const b = boxOf(c, W);
+      const lonP = b.lon[0] + (px / W) * (b.lon[1] - b.lon[0]);
+      const myP = c.my + c.span / 2 - (py / H) * c.span;
+      const k = next / c.span;
+      return clampCam({ lon: lonP - (lonP - c.lon) * k, my: myP - (myP - c.my) * k, span: next });
+    });
+  };
+  // mouse wheel zooms the map only (the page does not scroll while the pointer is over the map)
+  useEffect(() => {
+    const el = svgRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const r = el.getBoundingClientRect();
+      // zoom in proportion to how far the wheel / touchpad actually moved (touchpads send many tiny events),
+      // so one mouse-wheel notch ≈ 15 % and a touchpad flick is smooth instead of jumping several levels
+      const px = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
+      const factor = Math.min(1.25, Math.max(0.8, Math.exp(px * 0.0014)));
+      zoomAt(factor, ((e.clientX - r.left) / r.width) * W, ((e.clientY - r.top) / r.height) * H);
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  });
+  const [source, setSource] = useState<"sim" | "live">("live"); // real air traffic by default
   const [labels, setLabels] = useState(false);
   const [basemap, setBasemap] = useState(true);
   const [hover, setHover] = useState<any>(null);
@@ -124,18 +194,20 @@ export default function NetworkMap({ live, focus }: { live: any; focus?: string 
   const [receivedAt, setReceivedAt] = useState(0);
   const [, setTick] = useState(0);
   const disruptions = Object.values(live.disruptions || {}) as any[];
-  const activeAsset = disruptions.find((d) => d.kind === "asset" && !["resolved", "rejected"].includes(d.status));
+  const activeAsset = disruptions.find((d) => (d.kind === "asset" || d.kind === "status") && d.segment && !["resolved", "rejected"].includes(d.status))
+    ?? disruptions.find((d) => d.kind === "asset" && !["resolved", "rejected"].includes(d.status));
 
   useEffect(() => {
-    if (activeAsset && activeAsset.status === "analysing") setView("north");
+    if (activeAsset && activeAsset.status === "analysing") goView("north");
   }, [activeAsset?.status]);
 
   // deep links for demos: /?map=live&view=delhi&labels=1
   useEffect(() => {
     const q = new URLSearchParams(window.location.search);
     if (q.get("map") === "live") setSource("live");
+    if (q.get("map") === "sim") setSource("sim");
     const v = q.get("view");
-    if (v && v in VIEWS) setView(v as View);
+    if (v && v in VIEWS) goView(v as View);
     if (q.get("labels") === "1") setLabels(true);
     if (q.get("basemap") === "0") setBasemap(false);
   }, []);
@@ -186,7 +258,7 @@ export default function NetworkMap({ live, focus }: { live: any; focus?: string 
   const trips = snap.trips as any[];
   const flights = trips.filter((t) => t.mode === "flight");
   const trains = trips.filter((t) => t.mode === "train");
-  const iconScale = (view === "india" ? 0.85 : view === "north" ? 1.05 : 1.2);
+  const iconScale = (zv === "india" ? 0.85 : zv === "north" ? 1.05 : 1.2);
 
   // unique flight routes
   type Route = { a: string; b: string; worst: string; wave?: number; trips: any[] };
@@ -205,7 +277,8 @@ export default function NetworkMap({ live, focus }: { live: any; focus?: string 
   const weatherD = disruptions.filter((d) => d.kind === "weather" && isOpen(d));
   // airport closed by a storm or by runway flooding
   const closureD = disruptions.filter((d) => (d.kind === "weather" || d.profile === "air_closure") && isOpen(d));
-  const floodD = closureD.filter((d) => d.kind !== "weather");
+  const floodD = closureD.filter((d) => d.reason_key === "flooding");
+  const congestD = closureD.filter((d) => d.kind === "status"); // departures backing up (flight status feed)
   const aogD = disruptions.filter((d) => d.profile === "aircraft_grounded" && d.vehicle && isOpen(d));
   const aogVeh = new Set<string>(aogD.map((d) => d.vehicle));
 
@@ -247,36 +320,37 @@ export default function NetworkMap({ live, focus }: { live: any; focus?: string 
     const { alt, spd } = simProfile(v.t, v.frac);
     return [`${v.t.number} ${v.t.vtype}`, `^${fmtAlt(alt)} ${spd}kt`, `${v.t.origin} ${v.t.dest} ${hhmm(v.t.est_arr)}`];
   };
-  const liveLabel = (f: any) => [
+  const liveLabel = (f: any) => f.holding ? [`${f.callsign || f.icao24} holding`, `^${fmtAlt(f.alt_ft)} circling near DEL`] : [
     `${f.callsign || f.icao24}${f.type ? " " + f.type : ""}`,
     f.on_ground ? "on ground" : `^${fmtAlt(f.alt_ft)} ${f.speed_kt ?? "—"}kt`,
     f.origin || f.destination ? `${f.origin?.iata || "?"} ${f.destination?.iata || "?"}${f.eta ? " " + f.eta : ""}` : f.airline || f.country || "",
   ].filter(Boolean);
 
   return (
-    <div ref={wrapRef} className="panel relative overflow-hidden h-[560px]">
-      <div className="absolute left-3 top-2.5 z-10 flex flex-wrap items-center gap-2 rounded-xl bg-ink/75 backdrop-blur px-2 py-1.5">
+    <div ref={wrapRef} className="panel relative overflow-hidden h-[560px] text-fg">
+      <div className="absolute left-3 right-3 top-2.5 z-10 flex flex-wrap items-start justify-between gap-2 pointer-events-none">
+      <div className="pointer-events-auto flex flex-wrap items-center gap-2 rounded-xl bg-ink/80 backdrop-blur px-2 py-1.5 max-w-full">
         <span className="panel-h">Live network</span>
-        <span className="inline-flex rounded-lg border border-line overflow-hidden text-[11px]">
+        <span className="inline-flex rounded-lg border border-line overflow-hidden text-[12px]">
           {([["sim", "Simulation (digital twin)"], ["live", "● Live ADS-B"]] as const).map(([k, l]) => (
-            <button key={k} onClick={() => { setSource(k); setSelected(null); if (k === "live" && view === "india") setView("delhi"); }}
-              className={`px-2.5 py-1 font-semibold ${source === k ? (k === "live" ? "bg-emerald-500/15 text-emerald-200" : "bg-cyan-500/15 text-cyan-200") : "text-dim hover:text-white"}`}>{l}</button>
+            <button key={k} onClick={() => { setSource(k); setSelected(null); if (k === "live" && view === "india" && !cam) goView("delhi"); }}
+              className={`px-2.5 py-1 font-semibold ${source === k ? (k === "live" ? "bg-ok/15 text-okfg" : "bg-act/15 text-actfg") : "text-dim hover:text-fg"}`}>{l}</button>
           ))}
         </span>
         {(Object.keys(VIEWS) as View[]).map((v) => (
-          <button key={v} onClick={() => setView(v)}
-            className={`chip border ${view === v ? "bg-cyan-500/15 border-cyan-400/50 text-cyan-200" : "border-line text-dim hover:text-white"}`}>
+          <button key={v} onClick={() => goView(v)}
+            className={`chip border ${view === v && !cam ? "bg-act/15 border-act/60 text-actfg" : "border-line text-dim hover:text-fg"}`}>
             {VIEWS[v].label}
           </button>
         ))}
-        <button onClick={() => setLabels(!labels)} className={`chip border ${labels ? "bg-violet-500/15 border-violet-400/50 text-violet-200" : "border-line text-dim hover:text-white"}`}>
+        <button onClick={() => setLabels(!labels)} className={`chip border ${labels ? "bg-act/15 border-act/60 text-actfg" : "border-line text-dim hover:text-fg"}`}>
           🏷 Labels
         </button>
-        <button onClick={() => setBasemap(!basemap)} className={`chip border ${basemap ? "bg-violet-500/15 border-violet-400/50 text-violet-200" : "border-line text-dim hover:text-white"}`}>
+        <button onClick={() => setBasemap(!basemap)} className={`chip border ${basemap ? "bg-act/15 border-act/60 text-actfg" : "border-line text-dim hover:text-fg"}`}>
           🗺 Map
         </button>
       </div>
-      <div className="absolute right-3 top-2.5 z-10 flex items-center gap-3 text-[11px] text-dim rounded-xl bg-ink/75 backdrop-blur px-2.5 py-1.5">
+      <div className="pointer-events-auto flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-dim rounded-xl bg-ink/80 backdrop-blur px-2.5 py-1.5 max-w-full">
         {source === "sim" ? (
           <>
             <span className="flex items-center gap-1"><i className="inline-block w-3 h-[2px] bg-slate-500" /> on time</span>
@@ -286,12 +360,50 @@ export default function NetworkMap({ live, focus }: { live: any; focus?: string 
           </>
         ) : (
           <span className={adsbErr || adsb?.stale ? "text-amber-300" : "text-emerald-300"}>
-            {adsb ? `● ${adsb.airborne} airborne · ${adsb.enriched} identified · data ${Math.round(dt)}s old · OpenSky ADS-B${adsb.stale ? " (rate-limited, last known)" : ""}`
+            {adsb ? `● ${adsb.airborne} airborne · ${adsb.enriched} identified${adsb.holding?.length ? ` · ${adsb.holding.length} holding near Delhi` : ""} · data ${Math.round(dt)}s old · OpenSky ADS-B${adsb.stale ? " (rate-limited, last known)" : ""}`
               : adsbErr ? `Live feed unavailable: ${adsbErr}` : "Connecting to OpenSky…"}
           </span>
         )}
       </div>
-      <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-[560px]" onClick={() => setSelected(null)}>
+      </div>
+      <svg ref={svgRef} viewBox={`0 0 ${W} ${H}`} className="map-svg w-full h-[560px] cursor-grab active:cursor-grabbing select-none" style={{ touchAction: "none" }}
+        onClick={() => setSelected(null)}
+        onClickCapture={(e) => {
+          if (suppressClick.current) {
+            suppressClick.current = false;
+            e.stopPropagation();
+          }
+        }}
+        onPointerDown={(e) => {
+          if (e.button === 0) drag.current = { x: e.clientX, y: e.clientY, cam: cam ?? camOf(view), moved: false };
+        }}
+        onPointerMove={(e) => {
+          const d = drag.current;
+          if (!d) return;
+          const dx = e.clientX - d.x;
+          const dy = e.clientY - d.y;
+          if (!d.moved && Math.hypot(dx, dy) < 4) return;
+          if (!d.moved) {
+            d.moved = true;
+            try {
+              e.currentTarget.setPointerCapture(e.pointerId); // keep panning even if the pointer leaves the map
+            } catch {
+              /* some pens / synthetic pointers can't be captured; panning still works */
+            }
+          }
+          const r = e.currentTarget.getBoundingClientRect();
+          const b = boxOf(d.cam, W);
+          setCam(clampCam({ span: d.cam.span, lon: d.cam.lon - (dx / r.width) * (b.lon[1] - b.lon[0]), my: d.cam.my + (dy / r.height) * d.cam.span }));
+        }}
+        onPointerUp={() => {
+          if (drag.current?.moved) suppressClick.current = true;
+          drag.current = null;
+        }}
+        onPointerCancel={() => (drag.current = null)}
+        onDoubleClick={(e) => {
+          const m = toMap(e.clientX, e.clientY);
+          zoomAt(1 / 1.8, m.x, m.y);
+        }}>
         <defs>
           <radialGradient id="storm">
             <stop offset="0%" stopColor="#f43f5e" stopOpacity="0.55" />
@@ -304,10 +416,14 @@ export default function NetworkMap({ live, focus }: { live: any; focus?: string 
           <filter id="soft"><feGaussianBlur stdDeviation="2" /></filter>
         </defs>
         <rect width={W} height={H} fill="url(#grid)" />
+        {/* coarse backdrop (few tiles, usually cached) so zooming never shows dark holes while sharper tiles load */}
+        {basemap && box.tileZ > 5 && tilesFor({ ...box, tileZ: Math.max(4, box.tileZ - 3) }).map((t) => (
+          <image key={`bg-${t.key}`} href={`${ESRI}/World_${tone}_Gray_Base/MapServer/tile/${t.z}/${t.ty}/${t.tx}`} x={t.x} y={t.y} width={t.w + 0.6} height={t.h + 0.6} preserveAspectRatio="none" />
+        ))}
         {basemap && tilesFor(box).map((t) => (
           <g key={t.key}>
-            <image href={`${ESRI}/World_Dark_Gray_Base/MapServer/tile/${t.z}/${t.ty}/${t.tx}`} x={t.x} y={t.y} width={t.w + 0.6} height={t.h + 0.6} preserveAspectRatio="none" />
-            <image href={`${ESRI}/World_Dark_Gray_Reference/MapServer/tile/${t.z}/${t.ty}/${t.tx}`} x={t.x} y={t.y} width={t.w + 0.6} height={t.h + 0.6} preserveAspectRatio="none" opacity={0.75} />
+            <image href={`${ESRI}/World_${tone}_Gray_Base/MapServer/tile/${t.z}/${t.ty}/${t.tx}`} x={t.x} y={t.y} width={t.w + 0.6} height={t.h + 0.6} preserveAspectRatio="none" />
+            <image href={`${ESRI}/World_${tone}_Gray_Reference/MapServer/tile/${t.z}/${t.ty}/${t.tx}`} x={t.x} y={t.y} width={t.w + 0.6} height={t.h + 0.6} preserveAspectRatio="none" opacity={0.75} />
           </g>
         ))}
 
@@ -332,7 +448,18 @@ export default function NetworkMap({ live, focus }: { live: any; focus?: string 
             <g key={d.id} className="pointer-events-none">
               <circle cx={p.x} cy={p.y} r={34} fill="#0ea5e9" fillOpacity={0.16} stroke="#38bdf8" strokeOpacity={0.7} strokeDasharray="4 3" className="pulse-ring" />
               <text x={p.x + 12} y={p.y - 30} fill="#7dd3fc" fontSize={12} fontWeight={700}
-                style={{ paintOrder: "stroke", stroke: "#020617", strokeWidth: 3 }}>🌊 RWY 10/28 flooded</text>
+                style={{ paintOrder: "stroke", stroke: "var(--map-halo)", strokeWidth: 3 }}>🌊 RWY 10/28 flooded</text>
+            </g>
+          );
+        })}
+        {/* departures backing up at an airport (flight status feed) */}
+        {congestD.map((d) => {
+          const p = P(d.station);
+          return (
+            <g key={d.id} className="pointer-events-none">
+              <circle cx={p.x} cy={p.y} r={30} fill="none" stroke="#f59e0b" strokeWidth={2} strokeDasharray="5 4" className="pulse-ring" />
+              <text x={p.x + 12} y={p.y + 34} fill="#fcd34d" fontSize={12} fontWeight={700}
+                style={{ paintOrder: "stroke", stroke: "var(--map-halo)", strokeWidth: 3 }}>⏱ Departures backing up</text>
             </g>
           );
         })}
@@ -343,7 +470,7 @@ export default function NetworkMap({ live, focus }: { live: any; focus?: string 
             <g key={d.id} className="pointer-events-none">
               <path d={PLANE} fill="#fb7185" stroke="#020617" strokeWidth={0.8} transform={`translate(${p.x - 22},${p.y + 4}) rotate(90) scale(1.3)`} />
               <text x={p.x - 8} y={p.y + 30} fill="#fda4af" fontSize={12} fontWeight={700} className="blink"
-                style={{ paintOrder: "stroke", stroke: "#020617", strokeWidth: 3 }}>✈ {d.vehicle} AOG · engine</text>
+                style={{ paintOrder: "stroke", stroke: "var(--map-halo)", strokeWidth: 3 }}>✈ {d.vehicle} AOG · engine</text>
             </g>
           );
         })}
@@ -367,7 +494,7 @@ export default function NetworkMap({ live, focus }: { live: any; focus?: string 
                 <g>
                   <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#f43f5e" strokeWidth={5} strokeOpacity={0.35} filter="url(#soft)" />
                   <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#fb7185" strokeWidth={2.5} className="blink" />
-                  <text x={(a.x + b.x) / 2 + 8} y={(a.y + b.y) / 2} fill="#fda4af" fontSize={11} fontWeight={700}>⚠ {activeAsset.asset_id || "signal failure"}</text>
+                  <text x={(a.x + b.x) / 2 + 8} y={(a.y + b.y) / 2} fill="#fda4af" fontSize={11} fontWeight={700}>⚠ {activeAsset.asset_id || (activeAsset.kind === "status" ? "trains running late" : "signal failure")}</text>
                 </g>
               );
             })()}
@@ -395,7 +522,7 @@ export default function NetworkMap({ live, focus }: { live: any; focus?: string 
                   <g key={t.id} onMouseEnter={() => setHover({ trip: t })} onMouseLeave={() => setHover(null)}>
                     <circle cx={v.pt.x} cy={v.pt.y} r={4} fill="#c4b5fd" />
                     <circle cx={v.pt.x} cy={v.pt.y} r={8} fill="#c4b5fd" opacity={0.18} />
-                    {labels && view !== "india" && <TagLabel x={v.pt.x} y={v.pt.y} lines={[`${t.number}`, `${t.origin} ${t.dest} ${hhmm(t.est_arr)}`]} color="#ddd6fe" />}
+                    {labels && zv !== "india" && <TagLabel x={v.pt.x} y={v.pt.y} lines={[`${t.number}`, `${t.origin} ${t.dest} ${hhmm(t.est_arr)}`]} color="#ddd6fe" />}
                   </g>
                 );
               }
@@ -418,8 +545,8 @@ export default function NetworkMap({ live, focus }: { live: any; focus?: string 
           if (!inView(f.pt)) return null;
           const isSel = selected === f.icao24;
           const inStorm = stormIds.has(f.callsign || f.icao24);
-          const col = isSel ? "#facc15" : f.on_ground ? "#64748b" : inStorm ? "#fb7185" : "#5eead4";
-          const showLbl = isSel || hover?.live === f.icao24 || (labels && (view !== "india" || inStorm));
+          const col = isSel ? "#facc15" : f.on_ground ? "#64748b" : inStorm ? "#fb7185" : f.holding ? "#f59e0b" : "#5eead4";
+          const showLbl = isSel || hover?.live === f.icao24 || f.holding || (labels && (zv !== "india" || inStorm));
           return (
             <g key={f.icao24} className="cursor-pointer" onClick={(e) => { e.stopPropagation(); setSelected(f.icao24); }}
               onMouseEnter={() => setHover({ live: f.icao24 })} onMouseLeave={() => setHover(null)}>
@@ -436,7 +563,7 @@ export default function NetworkMap({ live, focus }: { live: any; focus?: string 
           if (!inView(p)) return null;
           const isRail = s.kind === "rail";
           if (isRail && source === "live") return null;
-          const showLabel = !isRail || view !== "india" || s.id === "NDLS";
+          const showLabel = !isRail || zv !== "india" || s.id === "NDLS";
           const closed = closureD.some((d) => d.station === s.id);
           const dx = isRail ? 7 : 8;
           const dy = isRail ? 12 : -7;
@@ -449,16 +576,23 @@ export default function NetworkMap({ live, focus }: { live: any; focus?: string 
                   stroke={closed ? "#fecdd3" : s.hub ? "#22d3ee" : "#64748b"} strokeWidth={1.4} />
               )}
               {showLabel && (
-                <text x={p.x + dx} y={p.y + dy} fontSize={view === "india" ? 12.5 : 13.5} fontWeight={s.hub ? 700 : 500}
+                <text x={p.x + dx} y={p.y + dy} fontSize={zv === "india" ? 12.5 : 13.5} fontWeight={s.hub ? 700 : 500}
                   fill={closed ? "#fda4af" : isRail ? "#c4b5fd" : "#cbd5e1"}>
                   {s.id}
-                  {view !== "india" && <tspan fill="#64748b" fontWeight={400}> {s.name}</tspan>}
+                  {zv !== "india" && <tspan fill="#64748b" fontWeight={400}> {s.name}</tspan>}
                 </text>
               )}
             </g>
           );
         })}
       </svg>
+
+      {/* zoom controls */}
+      <div className="absolute right-3 top-1/2 -translate-y-1/2 z-10 flex flex-col rounded-xl bg-ink/85 backdrop-blur border border-line overflow-hidden">
+        <button className="h-9 w-9 grid place-items-center text-[18px] font-bold hover:bg-panel2 focus-visible:bg-panel2" aria-label="Zoom in" title="Zoom in (or scroll / double-click on the map)" onClick={() => zoomAt(1 / 1.5)}>+</button>
+        <button className="h-9 w-9 grid place-items-center text-[18px] font-bold border-t border-line hover:bg-panel2 focus-visible:bg-panel2" aria-label="Zoom out" title="Zoom out" onClick={() => zoomAt(1.5)}>−</button>
+        <button className="h-9 w-9 grid place-items-center text-[15px] border-t border-line hover:bg-panel2 focus-visible:bg-panel2 disabled:opacity-35" aria-label="Reset map view" title="Back to the selected view" disabled={!cam} onClick={() => setCam(null)}>⟲</button>
+      </div>
 
       {/* selected-aircraft card */}
       {sel && (

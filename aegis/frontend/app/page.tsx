@@ -4,18 +4,16 @@ import NetworkMap from "@/components/NetworkMap";
 import PlansPanel from "@/components/PlansPanel";
 import { AssetPanel, DisruptionList, TracePanel } from "@/components/SidePanels";
 import { AuditPanel, CrowdPanel, ImpactPanel, Notifications, WorkOrders } from "@/components/Tabs";
-import { KpiStrip, Toast, TopBar } from "@/components/TopBar";
+import { PhaseRail, ScenarioPanel, Toast, TopBar } from "@/components/TopBar";
 import { useLive } from "@/lib/useLive";
 
-const TABS = [
-  ["plans", "Recovery & Approval"],
-  ["impact", "Impact"],
-  ["workorders", "Work Orders"],
-  ["comms", "Traveller Comms"],
-  ["crowd", "Crowd & Vision"],
-  ["assets", "Asset Health"],
-  ["audit", "Audit Trail"],
-] as const;
+// workspace tabs grouped by the phase of the job they belong to
+const GROUPS: { phase: string; tabs: [string, string][] }[] = [
+  { phase: "Decide", tabs: [["plans", "Recovery plans"], ["impact", "Impact"]] },
+  { phase: "Repair", tabs: [["workorders", "Work orders"], ["assets", "Asset health"]] },
+  { phase: "Notify", tabs: [["comms", "Travellers"], ["crowd", "Crowd & vision"]] },
+  { phase: "Record", tabs: [["audit", "Audit trail"]] },
+];
 
 export default function ControlTower() {
   const live = useLive();
@@ -40,47 +38,68 @@ export default function ControlTower() {
     if (live.lastExec) setTab("comms");
   }, [live.lastExec?.plan_id]);
 
-  const counts: Record<string, number | undefined> = {
-    workorders: Object.keys(live.workOrders).length || undefined,
-    comms: live.kpis?.notified || undefined,
+  const openTab = (t: string) => {
+    setTab(t);
+    document.getElementById("workspace")?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
-  const awaitingCount = ds.filter((d) => d.status === "awaiting_approval").length;
+
+  const badge: Record<string, { v: number; tone: string } | undefined> = {
+    plans: (() => { const w = ds.filter((d) => d.status === "awaiting_approval").length; return w ? { v: w, tone: "bg-caution text-ink" } : undefined; })(),
+    workorders: Object.keys(live.workOrders).length ? { v: Object.keys(live.workOrders).length, tone: "bg-track text-fg" } : undefined,
+    comms: live.kpis?.notified ? { v: live.kpis.notified, tone: "bg-track text-fg" } : undefined,
+  };
 
   return (
     <div>
       <TopBar live={live} onError={setErr} />
-      <main className="mx-auto max-w-[1680px] px-5 py-4 space-y-4">
-        <KpiStrip live={live} />
-        <div className="grid xl:grid-cols-[1fr_440px] gap-4">
-          <NetworkMap live={live} focus={selected} />
-          <div className="flex flex-col gap-4 min-h-0">
+      <main id="main" tabIndex={-1} className="mx-auto max-w-[1680px] px-5 py-5 space-y-5 outline-none">
+        <PhaseRail live={live} onOpen={openTab} />
+
+        <div className="grid gap-4 xl:grid-cols-[290px_minmax(0,1fr)_340px] items-start">
+          <div className="flex flex-col gap-4 order-2 xl:order-1">
+            <ScenarioPanel live={live} onError={setErr} />
             <DisruptionList live={live} selected={selected} onSelect={setSelected} />
+          </div>
+          <div className="order-1 xl:order-2 min-w-0">
+            <NetworkMap live={live} focus={selected} />
+          </div>
+          <div className="order-3">
             <TracePanel live={live} />
           </div>
         </div>
 
-        <section className="panel p-4">
-          <div className="flex flex-wrap gap-1 mb-4 border-b border-line -mx-4 px-4 pb-3">
-            {TABS.map(([k, label]) => (
-              <button key={k} onClick={() => setTab(k)}
-                className={`px-3 py-1.5 rounded-lg text-sm font-semibold transition ${tab === k ? "bg-cyan-500/15 text-cyan-100" : "text-dim hover:text-white"}`}>
-                {label}
-                {k === "plans" && awaitingCount > 0 && <span className="ml-1.5 chip !py-0 bg-amber-500 text-ink">{awaitingCount}</span>}
-                {counts[k] && <span className="ml-1.5 chip !py-0 border border-line text-dim num">{counts[k]}</span>}
-              </button>
+        <section id="workspace" className="panel scroll-mt-20" aria-label="Workspace">
+          <div className="flex flex-wrap items-end gap-x-6 gap-y-3 border-b border-line px-4 pt-3">
+            {GROUPS.map((g) => (
+              <div key={g.phase} role="tablist" aria-label={g.phase}>
+                <div className="text-[12px] text-dim mb-1 pl-1">{g.phase}</div>
+                <div className="flex gap-1">
+                  {g.tabs.map(([k, label]) => (
+                    <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}
+                      className={`relative px-3 pb-2.5 pt-1.5 text-[14px] font-bold rounded-t-md transition-colors ${tab === k ? "text-fg" : "text-dim hover:text-fg"}`}>
+                      {label}
+                      {badge[k] && <span className={`ml-1.5 num rounded-full px-1.5 py-px text-[11px] ${badge[k]!.tone}`}>{badge[k]!.v > 9999 ? "9k+" : badge[k]!.v.toLocaleString()}</span>}
+                      {tab === k && <span className="absolute left-2 right-2 -bottom-px h-[3px] rounded-full bg-act" />}
+                    </button>
+                  ))}
+                </div>
+              </div>
             ))}
-            <a href="/passenger" target="_blank" className="ml-auto px-3 py-1.5 rounded-lg text-sm font-semibold text-violet-200 hover:text-white">Traveller kiosk ↗</a>
+            <a href="/passenger" target="_blank" rel="noopener noreferrer" className="ml-auto mb-2.5 btn btn-ghost text-[13px]">Open traveller kiosk ↗</a>
           </div>
-          {tab === "plans" && <PlansPanel live={live} did={selected} onError={setErr} />}
-          {tab === "impact" && <ImpactPanel live={live} did={selected} />}
-          {tab === "workorders" && <WorkOrders live={live} onError={setErr} />}
-          {tab === "comms" && <Notifications live={live} />}
-          {tab === "crowd" && <CrowdPanel live={live} />}
-          {tab === "assets" && <AssetPanel live={live} />}
-          {tab === "audit" && <AuditPanel live={live} />}
+          <div className="p-4">
+            {tab === "plans" && <PlansPanel live={live} did={selected} onError={setErr} />}
+            {tab === "impact" && <ImpactPanel live={live} did={selected} />}
+            {tab === "workorders" && <WorkOrders live={live} onError={setErr} />}
+            {tab === "comms" && <Notifications live={live} />}
+            {tab === "crowd" && <CrowdPanel live={live} />}
+            {tab === "assets" && <AssetPanel live={live} />}
+            {tab === "audit" && <AuditPanel live={live} />}
+          </div>
         </section>
-        <footer className="text-[11px] text-dim text-center pb-6">
-          AEGIS · Next.js + FastAPI + LangGraph + Gemini · solvers compute every number, the LLM explains them, a human approves.
+
+        <footer className="text-[13px] text-dim text-center pb-6">
+          The engine computes every number, Gemini explains them, and a person approves every plan.
         </footer>
       </main>
       <Toast msg={err} onClose={() => setErr(null)} />

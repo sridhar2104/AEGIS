@@ -1,109 +1,196 @@
 "use client";
 import { useEffect, useState } from "react";
-import { api, post } from "@/lib/api";
+import { post } from "@/lib/api";
 import { hhmm, inr, n } from "@/lib/format";
+import ThemeToggle from "./ThemeToggle";
 
+/* ------------------------------------------------------------------ header: identity + system state + clock */
 export function TopBar({ live, onError }: { live: any; onError: (e: string) => void }) {
-  const [busy, setBusy] = useState<string | null>(null);
   const llm = live.snap?.llm;
-  const run = async (key: string, fn: () => Promise<any>) => {
-    setBusy(key);
+  const run = async (fn: () => Promise<any>) => {
     try {
       await fn();
     } catch (e: any) {
       onError(e.message || String(e));
-    } finally {
-      setTimeout(() => setBusy(null), 600);
     }
   };
-  const btn = (key: string, label: string, path: string, cls = "btn") => (
-    <button className={cls} disabled={!!busy} onClick={() => run(key, () => post(path))}>
-      {busy === key ? "…" : label}
-    </button>
-  );
   return (
-    <header className="sticky top-0 z-40 border-b border-line bg-ink/90 backdrop-blur">
-      <div className="mx-auto max-w-[1680px] px-5 py-3 flex flex-wrap items-center gap-x-5 gap-y-2">
-        <div className="flex items-center gap-3">
-          <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-cyan-400 to-violet-500 grid place-items-center font-black text-ink">Æ</div>
-          <div>
-            <div className="font-bold tracking-wide leading-tight">AEGIS <span className="text-dim font-normal">Control Tower</span></div>
-            <div className="text-[11px] text-dim leading-tight">Disruption Recovery &amp; Asset Response Orchestrator</div>
-          </div>
-        </div>
-        <div className="flex items-center gap-2 text-[11px]">
-          <span className={`chip border ${live.connected ? "border-emerald-500/40 text-emerald-300 bg-emerald-500/10" : "border-rose-500/40 text-rose-300 bg-rose-500/10"}`}>
-            ● {live.connected ? "LIVE" : "OFFLINE"}
-          </span>
-          <span className={`chip border ${llm?.enabled ? "border-violet-500/40 text-violet-200 bg-violet-500/10" : "border-line text-dim"}`}
-            title={llm?.enabled ? `${llm.model_fast} / ${llm.model_pro}` : "Set GEMINI_API_KEY for Gemini; deterministic agents active"}>
-            ✦ {llm?.enabled ? "Gemini" : "Rules engine"}
-          </span>
-          <span className="chip border border-line text-dim">⎇ {live.snap?.orchestrator === "langgraph" ? "LangGraph" : "Graph runner"}</span>
-          <span className="chip border border-line text-dim num">{live.snap ? `${live.snap.counts.flights}✈ ${live.snap.counts.trains}🚆 ${n(live.snap.counts.passengers)} pax` : ""}</span>
+    <header className="sticky top-0 z-40 border-b border-line bg-ink/92 backdrop-blur">
+      <div className="mx-auto max-w-[1680px] px-5 py-3 min-h-16 flex flex-wrap items-center gap-x-6 gap-y-2">
+        <div className="flex items-baseline gap-3">
+          <h1 className="display text-[22px] font-bold tracking-tight text-fg">AEGIS</h1>
+          <span className="text-dim text-[14px] hidden sm:inline">Operations control, Delhi</span>
         </div>
 
-        <div className="ml-auto flex flex-wrap items-center gap-2">
-          <span className="panel-h mr-1">Inject</span>
-          {btn("storm", "⛈ Thunderstorm DEL", "/api/scenarios/thunderstorm_del/inject", "btn btn-danger")}
-          {btn("signal", "🚦 Signal failure NDLS–AGC", "/api/scenarios/signal_failure_agc/inject", "btn btn-danger")}
-          {btn("flood", "🌊 Runway flood DEL", "/api/scenarios/runway_flood_del/inject", "btn btn-danger")}
-          {btn("engine", "✈ Engine fault", "/api/scenarios/engine_fault_del/inject", "btn btn-danger")}
-          <span className="panel-h ml-2 mr-1">New info</span>
-          {btn("early", "Storm clears early", "/api/updates/storm_clears_early")}
-          {btn("ext", "Storm extends", "/api/updates/storm_extends")}
-          {btn("cable", "Field: cable damage", "/api/updates/repair_extended")}
-          <span className="mx-1 h-6 w-px bg-line" />
-          <button className="btn" onClick={() => run("clk", () => post("/api/clock", { action: live.paused ? "resume" : "pause" }))}>
-            {live.paused ? "▶" : "❚❚"} <span className="num">{hhmm(live.simNow)}</span>
-          </button>
-          <select className="btn !px-2" value={String(live.rate)} onChange={(e) => run("rate", () => post("/api/clock", { action: "rate", rate: Number(e.target.value) }))}>
-            {[0, 0.25, 0.5, 1, 2, 4].map((r) => <option key={r} value={String(r)}>{r}× min/s</option>)}
-          </select>
-          <button className="btn" onClick={() => run("reset", () => post("/api/reset"))}>⟲ Reset</button>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px]">
+          <span className="flex items-center gap-1.5" title={live.connected ? "Receiving live updates" : "No connection to the AEGIS server"}>
+            <span className={`h-2 w-2 rounded-full ${live.connected ? "bg-ok" : "bg-warn blink"}`} />
+            <span className={live.connected ? "text-okfg" : "text-warnfg"}>{live.connected ? "Live" : "Offline"}</span>
+          </span>
+          <span className="flex items-center gap-1.5" title={llm?.enabled ? `Gemini ${llm.model_fast} / ${llm.model_pro}` : "No Gemini key: AEGIS uses its built-in rules"}>
+            <span className={llm?.enabled ? "text-ai" : "text-dim"}>✦</span>
+            <span className={llm?.enabled ? "text-aifg" : "text-dim"}>{llm?.enabled ? "Gemini reasoning" : "Rules only"}</span>
+          </span>
+          <span className="hidden lg:inline text-dim">{live.snap?.orchestrator === "langgraph" ? "LangGraph agents" : "Agent runner"}</span>
+        </div>
+
+        <div className="ml-auto flex items-center gap-2">
+          <div className="flex items-center gap-1 rounded-lg border border-line bg-panel pl-3 pr-1 py-1" title="Simulation clock (IST)">
+            <span className="num text-[20px] text-fg w-[64px]">{hhmm(live.simNow)}</span>
+            <button className="btn btn-ghost !px-2 !py-1" aria-label={live.paused ? "Resume clock" : "Pause clock"}
+              onClick={() => run(() => post("/api/clock", { action: live.paused ? "resume" : "pause" }))}>
+              {live.paused ? "▶" : "❚❚"}
+            </button>
+            <select aria-label="Clock speed" className="bg-panel text-fg2 text-[13px] pr-1 rounded" value={String(live.rate)}
+              onChange={(e) => run(() => post("/api/clock", { action: "rate", rate: Number(e.target.value) }))}>
+              {[0, 0.25, 0.5, 1, 2, 4].map((r) => <option key={r} value={String(r)} className="bg-panel">{r}× speed</option>)}
+            </select>
+          </div>
+          <ThemeToggle />
+          <button className="btn btn-ghost" onClick={() => run(() => post("/api/reset"))} title="Clear all events and start the day again">⟲ Reset</button>
         </div>
       </div>
     </header>
   );
 }
 
-export function KpiStrip({ live }: { live: any }) {
+/* ------------------------------------------------------------------ simulate an event (the feed perturbations) */
+const EVENTS = [
+  { key: "storm", icon: "⛈", name: "Thunderstorm", where: "Delhi airport", path: "/api/scenarios/thunderstorm_del/inject" },
+  { key: "signal", icon: "🚦", name: "Signal failure", where: "Delhi to Agra rail", path: "/api/scenarios/signal_failure_agc/inject" },
+  { key: "flood", icon: "🌊", name: "Runway flooding", where: "Delhi airport", path: "/api/scenarios/runway_flood_del/inject" },
+  { key: "engine", icon: "✈", name: "Engine fault", where: "One Delhi A320", path: "/api/scenarios/engine_fault_del/inject" },
+  { key: "flights", icon: "🛫", name: "Departures late", where: "Flight status feed", path: "/api/scenarios/departures_late_del/inject" },
+  { key: "trains", icon: "🚆", name: "Trains late", where: "Train status feed", path: "/api/scenarios/trains_late_ndls_cnb/inject" },
+];
+const UPDATES = [
+  { key: "early", name: "Storm clears early", path: "/api/updates/storm_clears_early", needs: "weather" },
+  { key: "ext", name: "Storm lasts longer", path: "/api/updates/storm_extends", needs: "weather" },
+  { key: "cable", name: "Field report: cable damage", path: "/api/updates/repair_extended", needs: "signal" },
+];
+
+export function ScenarioPanel({ live, onError }: { live: any; onError: (e: string) => void }) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const run = async (key: string, path: string) => {
+    setBusy(key);
+    try {
+      await post(path);
+    } catch (e: any) {
+      onError(e.message || String(e));
+    } finally {
+      setTimeout(() => setBusy(null), 500);
+    }
+  };
+  const open = (Object.values(live.disruptions || {}) as any[]).filter((d) => !["resolved", "rejected"].includes(d.status));
+  const hasStorm = open.some((d) => d.kind === "weather");
+  const hasSignal = open.some((d) => d.reason_key === "signal");
+  return (
+    <section className="panel p-4" aria-labelledby="sim-h">
+      <h2 id="sim-h" className="panel-h">Simulate an event</h2>
+      <p className="text-[13px] text-dim mt-0.5 mb-3">Each one disturbs a live feed. AEGIS has to notice it on its own.</p>
+      <div className="grid grid-cols-2 gap-2">
+        {EVENTS.map((e) => (
+          <button key={e.key} disabled={!!busy} onClick={() => run(e.key, e.path)}
+            className="text-left rounded-lg border border-[rgba(238,90,95,.35)] bg-[rgba(238,90,95,.06)] px-3 py-2.5 hover:bg-[rgba(238,90,95,.14)] hover:border-[rgba(238,90,95,.6)] transition-colors disabled:opacity-50">
+            <span aria-hidden="true" className="text-[18px] leading-none">{e.icon}</span>
+            <span className="block font-bold text-[14px] mt-1.5">{busy === e.key ? "Sending…" : e.name}</span>
+            <span className="block text-[12px] text-dim">{e.where}</span>
+          </button>
+        ))}
+      </div>
+      <h3 className="panel-h mt-4 mb-1.5">New information</h3>
+      <div className="flex flex-col gap-1">
+        {UPDATES.map((u) => {
+          const relevant = u.needs === "weather" ? hasStorm : hasSignal;
+          return (
+            <button key={u.key} disabled={!!busy || !relevant} onClick={() => run(u.key, u.path)}
+              title={relevant ? "AEGIS will re-plan with this information" : u.needs === "weather" ? "Needs an active thunderstorm" : "Needs an active signal failure"}
+              className="btn btn-ghost !justify-start !px-2 !py-1.5 text-[13px] !font-normal disabled:!opacity-35">
+              <span className="text-act">↻</span> {busy === u.key ? "Sending…" : u.name}
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------------ the flight-phase rail: Detect → Decide → Notify */
+export function PhaseRail({ live, onOpen }: { live: any; onOpen: (tab: string) => void }) {
   const k = live.kpis || {};
-  const ds = Object.values(live.disruptions || {}) as any[];
+  const ds = (Object.values(live.disruptions || {}) as any[]);
+  const open = ds.filter((d) => !["resolved", "rejected"].includes(d.status));
+  const working = open.some((d) => ["detecting", "detected", "analysing", "planning", "executing", "replanning"].includes(d.status));
+  const waiting = open.filter((d) => d.status === "awaiting_approval").length;
   const imps = Object.values(live.impacts || {}) as any[];
   const flights = imps.reduce((a, i) => a + (i.flights_affected || 0), 0);
   const trains = imps.reduce((a, i) => a + (i.trains_affected || 0), 0);
   const pax = imps.reduce((a, i) => a + (i.pax_affected || 0), 0);
-  const tiles = [
-    { label: "Active disruptions", value: k.active_disruptions ?? ds.length, tone: (k.active_disruptions || 0) > 0 ? "text-rose-300" : "text-emerald-300" },
-    { label: "Flights / trains hit", value: `${flights} / ${trains}`, tone: "text-amber-200" },
-    { label: "Passengers affected", value: n(pax), tone: "text-amber-200" },
-    { label: "Time to decision", value: k.avg_decision_secs != null ? `${Math.round(k.avg_decision_secs)}s` : "—", sub: `manual ≈ ${k.manual_baseline_min ?? 45} min`, tone: "text-cyan-200" },
-    { label: "Saved vs reactive", value: inr(k.savings || 0), tone: "text-emerald-300" },
-    { label: "Same-day re-accommodation", value: k.reaccommodation_pct != null ? `${k.reaccommodation_pct}%` : "—", tone: "text-emerald-300" },
-    { label: "Travellers notified", value: n(k.notified || 0), sub: `${k.self_service || 0} self-service`, tone: "text-violet-200" },
+  const counts = live.snap?.counts;
+  const decided = k.avg_decision_secs != null;
+  const notified = k.notified || 0;
+
+  type Step = { n: number; title: string; state: "idle" | "work" | "wait" | "done"; big: string; line: string; sub?: string; tab: string };
+  const steps: Step[] = [
+    {
+      n: 1, title: "Detect", tab: "impact",
+      state: open.length ? (working ? "work" : "done") : "idle",
+      big: open.length ? `${open.length} ${open.length === 1 ? "event" : "events"}` : "All clear",
+      line: open.length ? `${flights} flights and ${trains} trains hit, ${n(pax)} passengers` : counts ? `Watching ${counts.flights} flights, ${counts.trains} trains and ${n(counts.passengers)} passengers` : "Connecting…",
+      sub: open.length ? "Weather, flight status and track sensors" : "Weather, flight status and track sensors are normal",
+    },
+    {
+      n: 2, title: "Decide", tab: "plans",
+      state: waiting ? "wait" : decided ? "done" : open.length ? "work" : "idle",
+      big: waiting ? `${waiting} waiting for you` : decided ? `${Math.round(k.avg_decision_secs)} s to decide` : open.length ? "Building plans" : "No decision needed",
+      line: decided ? `About ${k.manual_baseline_min ?? 45} min by hand. ${k.savings ? `${inr(k.savings)} saved versus reacting late.` : ""}` : waiting ? "Compare the recovery plans and approve one" : "AEGIS proposes plans; you approve",
+    },
+    {
+      n: 3, title: "Notify", tab: "comms",
+      state: notified ? "done" : decided ? "work" : "idle",
+      big: notified ? `${n(notified)} travellers told` : "Nobody to notify yet",
+      line: notified ? `${k.reaccommodation_pct != null ? `${k.reaccommodation_pct}% rebooked the same day, ` : ""}${k.self_service || 0} chose for themselves` : "Personal messages in six languages after you approve",
+    },
   ];
+  const tone = {
+    idle: { ring: "border-line", dot: "bg-track text-dim", big: "text-fg" },
+    work: { ring: "border-act/60", dot: "bg-act text-ink", big: "text-fg" },
+    wait: { ring: "border-caution glow", dot: "bg-caution text-ink", big: "text-caution" },
+    done: { ring: "border-ok/50", dot: "bg-ok text-ink", big: "text-fg" },
+  };
   return (
-    <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-3">
-      {tiles.map((t) => (
-        <div key={t.label} className="panel px-4 py-3">
-          <div className="text-[11px] text-dim">{t.label}</div>
-          <div className={`num text-xl font-semibold mt-0.5 ${t.tone}`}>{t.value}</div>
-          {t.sub && <div className="text-[10px] text-dim mt-0.5">{t.sub}</div>}
-        </div>
-      ))}
-    </div>
+    <nav aria-label="Disruption workflow" className="grid md:grid-cols-3 gap-3">
+      {steps.map((s, i) => {
+        const t = tone[s.state];
+        return (
+          <button key={s.n} onClick={() => onOpen(s.tab)}
+            className={`relative text-left rounded-xl border ${t.ring} bg-panel px-4 py-3 hover:bg-panel2 transition-colors`}>
+            <div className="flex items-center gap-2.5">
+              <span className={`display h-6 w-6 rounded-full grid place-items-center text-[13px] font-bold ${t.dot}`}>{s.state === "done" ? "✓" : s.n}</span>
+              <span className="font-bold text-[15px]">{s.title}</span>
+              {s.state === "work" && <span className="text-[12px] text-act">in progress</span>}
+              {s.state === "wait" && <span className="text-[12px] text-caution">your turn</span>}
+            </div>
+            <div className={`num text-[24px] leading-tight mt-2 ${t.big}`}>{s.big}</div>
+            <div className="text-[13px] text-dim mt-0.5 leading-snug">{s.line}</div>
+            {i < 2 && <span aria-hidden className="hidden md:block absolute -right-[11px] top-1/2 -translate-y-1/2 z-10 text-dim text-[14px]">›</span>}
+          </button>
+        );
+      })}
+    </nav>
   );
 }
 
 export function Toast({ msg, onClose }: { msg: string | null; onClose: () => void }) {
   useEffect(() => {
     if (!msg) return;
-    const t = setTimeout(onClose, 4500);
+    const t = setTimeout(onClose, 5000);
     return () => clearTimeout(t);
   }, [msg, onClose]);
   if (!msg) return null;
   return (
-    <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 panel px-4 py-2.5 text-sm border-rose-500/50 text-rose-200 slide-in">{msg}</div>
+    <div role="status" className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 rounded-xl border border-warn/60 bg-panel px-4 py-2.5 text-[14px] text-warnfg shadow-2xl slide-in max-w-[640px]">
+      {msg}
+    </div>
   );
 }

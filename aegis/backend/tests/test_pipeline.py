@@ -172,6 +172,58 @@ def test_engine_fault_flow():
           "WO", wo["fault_label"], wo["p50_min"], wo["p90_min"])
 
 
+def _status_ticks(n):
+    sigs = []
+    for _ in range(n):
+        feeds.weather_tick(twin)
+        feeds.asset_tick(twin)
+        feeds.status_tick(twin)
+        sigs += sentinel.detect(twin)
+    return sigs
+
+
+def test_status_feed_no_false_alarms():
+    """Normal day: everyday status-feed noise (a few minutes) never raises a status event."""
+    _setup()
+    assert not [s for s in _status_ticks(30) if s["kind"] == "status"]
+
+
+def test_flight_status_feed_flow():
+    """Detection from the FLIGHT STATUS feed: Delhi departures report unexplained delays → air plans + messages."""
+    orch = _setup()
+    feeds.inject(twin, "departures_late_del")
+    twin.status_override["status:flight:DEL"]["since"] = time.time() - 30  # fast-forward the build-up
+    sigs = [s for s in _status_ticks(2) if s["kind"] == "status"]
+    assert sigs and sigs[0]["mode"] == "flight" and sigs[0]["where"] == "DEL" and len(sigs[0]["late"]) >= 3
+    did = orch.on_signal(sigs[0], sync=True)
+    d = twin.disruptions[did]
+    assert d["status"] == "awaiting_approval" and d["kind"] == "status" and d["profile"] == "air_closure"
+    assert "flight status feed" in d["title"] and not d.get("work_order"), "no physical fault → no work order"
+    plans = [twin.plans[p] for p in d["pending_plans"]]
+    assert {p["strategy"] for p in plans} == {"hold", "consolidate", "multimodal"}
+    assert d["impact"]["flights_affected"] > 0
+    orch.decide(did, {"action": "approve", "plan_id": d["recommended"]}, sync=True)
+    en = [n for n in twin.notifications if n["disruption_id"] == did and n["lang"] == "en"]
+    assert en and "congestion at Delhi" in en[0]["content"]
+
+
+def test_train_status_feed_flow():
+    """Detection from the TRAIN STATUS feed: trains on Delhi–Kanpur report running late → rail plans."""
+    orch = _setup()
+    key = [k for k in feeds.SCENARIOS["trains_late_ndls_cnb"]["key"].split()][0]
+    feeds.inject(twin, "trains_late_ndls_cnb")
+    twin.status_override[key]["since"] = time.time() - 30
+    sigs = [s for s in _status_ticks(2) if s["kind"] == "status"]
+    assert sigs and sigs[0]["mode"] == "train" and len(sigs[0]["late"]) >= 2
+    did = orch.on_signal(sigs[0], sync=True)
+    d = twin.disruptions[did]
+    assert d["status"] == "awaiting_approval" and d["profile"] == "rail_block" and d["segment"] == ["NDLS", "CNB"]
+    assert {twin.plans[p]["strategy"] for p in d["pending_plans"]} == {"rail_hold", "rail_divert", "rail_manual"}
+    assert d["impact"]["trains_affected"] > 0
+    # once handled, the same status pattern does not raise a duplicate event
+    assert not [s for s in _status_ticks(2) if s["kind"] == "status" and s["key"] == key]
+
+
 if __name__ == "__main__":
     t = time.time()
     test_weather_flow()

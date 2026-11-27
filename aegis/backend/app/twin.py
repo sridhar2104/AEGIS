@@ -44,6 +44,9 @@ class Twin:
             self.weather_override: dict[str, dict] = {}
             # vision agent: latest camera reading per zone + active passenger re-routes
             self.crowd_state: dict[str, dict] = {"camera": {}, "reroute": {}}
+            # flight / train status feed and injected status-feed scenarios
+            self.status_override: dict[str, dict] = {}
+            self.status_feed: list[dict] = []
             self.asset_modes: dict[str, dict] = {a["id"]: {"mode": "normal", "since": 0.0, "fault": None}
                                                  for a in self.world["assets"]}
             self.asset_hist: dict[str, deque] = {a["id"]: deque(maxlen=60) for a in self.world["assets"]}

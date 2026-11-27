@@ -13,7 +13,7 @@
 
 | Requirement | Where it lives | How |
 |---|---|---|
-| Detect disruption from simulated feed | `agents/sentinel.py`, `sim/feeds.py` | 2 s feed loop. Rule layer (gust ≥ 35 kt, visibility, WMO thunderstorm codes; asset telemetry deviation + z-score) fires instantly, then Gemini classifies severity and duration as structured JSON. Baseline weather is **live Open-Meteo** (no key). |
+| Detect disruption from simulated feed | `agents/sentinel.py`, `sim/feeds.py` | 2 s feed loop. Rule layer (gust ≥ 35 kt, visibility, WMO thunderstorm codes; asset telemetry deviation + z-score) fires instantly, then Gemini classifies severity and duration as structured JSON. Baseline weather is **live Open-Meteo** (no key). **Flight/train status feed:** every departing flight and running train reports its delay every 2 s; 3+ Delhi departures or 2+ trains on one section with ≥25 min *unexplained* delay raise a status event (🛫 Departures late, 🚆 Trains late). **Live ADS-B:** real aircraft circling near Delhi are flagged as *holding* on the map. |
 | Show impacted flights/trains, passengers, crew | `agents/impact.py` | NetworkX dependency graph (aircraft rotations, crew pairings, passenger connections). A BFS cascade gives the knock-on *waves* (animated on the map), delay propagation with slot-controlled reopening, missed connections, **crew duty-time (FDP 13 h) breaches** and priority passengers. |
 | ≥ 2 recovery options + trade-offs + confidence | `agents/planner.py`, `engine.py`, `agents/critic.py` | **3 materially different strategies** per disruption type, each evaluated by a deterministic engine. *Cancel & Consolidate* uses **greedy local search** over cancellation sets. Pareto analysis, weighted ranking, radar chart, and a confidence score broken down into 4 explainable parts. |
 | Controller approval → traveller notifications | `graph.py` (LangGraph `interrupt()`), `agents/comms.py` | Human-in-the-loop checkpoint: **Approve / Modify (protect flights, re-weight priorities) / Reject**, plus an "Ask the explainer" chat. On approval it sends thousands of notifications in **6 languages** (English, Hindi, Tamil, Telugu, Bengali, Marathi), priority passengers first. |
@@ -23,6 +23,22 @@
 | **Bonus** multilingual voice agent | `/passenger/[pnr]` + `agents/passenger.py` | Web Speech API (speech in and out, `hi-IN`, `ta-IN` …) plus Gemini intent and reply in the native script, with a keyword fallback. |
 | **Bonus** vision crowd agent | `agents/crowd.py`, Crowd & Vision tab | Zone densities from the twin, and CCTV frame → Gemini Vision head-count, density, queue length and re-route advice. |
 | **Bonus** automated work orders | Work Orders tab | Steps, safety note, crew ETA, parts source. **Mark repaired triggers an automatic re-plan.** |
+
+All four minimum-scope items (detect → impact → ≥ 2 plans with confidence → approve → notify) are covered end to end
+by `backend/tests/test_pipeline.py::test_weather_flow`.
+
+## 1b. Data (mapped to the suggested data)
+
+| Suggested data | Where it lives | What's there |
+|---|---|---|
+| Mock schedule of 50–100 flights/trains | `data/seed.py` → `generate_world()` | **105 trips: 83 flights + 22 trains** across 20 stations. Flights are chained into aircraft rotations with turnaround times; trains have stops and track segments. Fixed seed (42), so every run is identical. |
+| Passenger bookings | `data/seed.py` | **~16,700 bookings** with PNR, fare class, loyalty tier, special needs (wheelchair, medical, unaccompanied minor), preferred language (6) and channel (WhatsApp / SMS / email). **~990 are connecting itineraries.** |
+| Crew rosters | `data/seed.py` | **45 crew sets (23 flight, 22 train), 198 named crew members** with role, base, assigned legs, duty start and a 13 h FDP limit. 55% of flight crews start with tight duty time. Reserve crews (DEL 2, BOM 1, BLR 1), 7 maintenance gangs with skills and ETAs, and a parts inventory. |
+| Public weather API | `sim/feeds.py` → `fetch_live_weather()` | **Open-Meteo** current conditions for DEL, BOM, BLR (no key). Refreshes every 10 min (retries after 60 s on failure); falls back to a simulated baseline when offline. `LIVE_WEATHER=0` turns it off. Each card shows whether its reading is `live`, `simulated` or `scenario`. |
+| Simulated asset-health event stream | `sim/feeds.py` → `asset_tick()` | **13 assets** (track circuits, signal, point machine, overhead line, ILS, runway friction, jet bridges, baggage system, ground power unit, aircraft engine) each emit a reading every 2 s. Injected faults make readings drift toward failure; the Sentinel detects it with thresholds + a z-score. |
+
+Extra feeds: a **flight/train status feed** (`status_tick()`, delays per departing flight / running train) and **live ADS-B**
+aircraft positions from OpenSky (`sim/live_air.py`).
 
 ## 2. Why the design is trustworthy
 
@@ -82,8 +98,8 @@ graph LR
   routing and pause semantics.
 * `backend/app/twin.py`: the digital twin. Base schedule, approved overlays per disruption, sim clock and stores.
 * `backend/app/db.py`: portable persistence. SQLite by default, PostgreSQL via `DATABASE_URL`.
-* Seed data: **86 flights, 22 trains, ~16,700 passengers, ~1,000 connecting itineraries, ~200 crew** (55% with tight duty),
-  12 assets with telemetry baselines, maintenance gangs and a parts inventory.
+* Seed data: **83 flights, 22 trains, ~16,700 passengers, ~990 connecting itineraries, 198 crew in 45 sets** (55% of
+  flight crews with tight duty), 13 assets with telemetry baselines, 7 maintenance gangs and a parts inventory. See section 1b.
 
 ## 4. Run it
 
@@ -153,6 +169,8 @@ You only install once. After that:
 | http://localhost:3000/passenger/<PNR> | One traveller's rebooking page with the 🎙 voice assistant (use Chrome or Edge for voice) |
 | http://localhost:8000/docs | Interactive API docs (Swagger) |
 
+The header has a ☀/☾ toggle to switch between dark and light themes; the choice is remembered in the browser.
+
 ### Docker, all-in-one with PostgreSQL
 ```bash
 cd aegis
@@ -164,7 +182,8 @@ docker compose up --build             # UI :3000 · API :8000 · Postgres :5432
 cd aegis\backend
 .\.venv\Scripts\python -m pytest -q tests      # macOS/Linux: python -m pytest -q tests
 ```
-They run the full weather and rail workflows in about 5 s and don't need an API key.
+9 tests run the full workflows (thunderstorm, rail signal failure, runway flood, engine fault, flight and train status
+feeds, no false alarms on a calm network) in about 10 s and don't need an API key.
 
 ### Troubleshooting
 * **The UI shows no data or "disconnected"**: the backend isn't running, or isn't on port 8000. If you changed the port, put
@@ -187,7 +206,7 @@ The **Live network** panel has two modes (toggle in its top-left corner):
 
 | Mode | What you see | Data |
 |---|---|---|
-| **Simulation (digital twin)** | The 86 mock flights and 22 trains AEGIS plans against. Click an aircraft for flight number, aircraft type (A320/A321/ATR72), registration, scheduled vs estimated times, delay, altitude, speed | Mock schedule (this is what the agents re-plan) |
+| **Simulation (digital twin)** | The 83 mock flights and 22 trains AEGIS plans against. Click an aircraft for flight number, aircraft type (A320/A321/ATR72), registration, scheduled vs estimated times, delay, altitude, speed | Mock schedule (this is what the agents re-plan) |
 | **● Live ADS-B** | **Every real aircraft over India right now**, as flight-tracker icons with labels like `AIC829 A321 / ^32,000 450kt / DEL TRV 02:09`. Click one for airline, route, type, registration, altitude, speed, heading, vertical rate, squawk and ETA. During a storm, real aircraft inside the 80 km storm cell turn red and are counted | [OpenSky Network](https://opensky-network.org) positions + [adsbdb](https://www.adsbdb.com) type/route lookup. No key needed |
 
 * Views: **India**, **North corridor**, **Delhi airspace**. **🏷 Labels** shows tags on every aircraft, **🗺 Map** toggles the dark basemap (Esri, no key).
@@ -229,14 +248,18 @@ scenario once before a live demo; if Gemini is slow the app waits up to `LLM_TIM
 |---|---|---|
 | GET | `/api/state` | Twin snapshot (stations, trips, disruptions, assets, KPIs, traces) |
 | WS | `/ws` | `tick`, `trace`, `disruption`, `impact`, `plans`, `approval_required`, `plan_executed`, `work_order`, `notifications`, `self_service` |
-| POST | `/api/scenarios/{thunderstorm_del\|signal_failure_agc\|runway_flood_del\|engine_fault_del}/inject` | Perturb a feed |
+| GET | `/api/scenarios` | List scenarios and updates |
+| POST | `/api/scenarios/{thunderstorm_del\|signal_failure_agc\|runway_flood_del\|engine_fault_del\|departures_late_del\|trains_late_ndls_cnb}/inject` | Perturb a feed |
 | POST | `/api/updates/{storm_clears_early\|storm_extends\|repair_extended}` | New information → re-plan |
 | GET | `/api/disruptions/{id}/plans` | Plans with KPIs, confidence, radar, explanation |
 | POST | `/api/disruptions/{id}/decision` | `{action: approve\|modify\|reject, plan_id, protect[], weights{}}` |
 | POST | `/api/disruptions/{id}/ask` | Explainer Q&A |
 | POST | `/api/workorders/{id}/status` | `en_route \| in_progress \| resolved` (resolved → re-plan) |
 | GET/POST | `/api/passengers/{pnr}`, `/options`, `/choice` | Self-service |
+| GET | `/api/notifications`, `/api/notifications.csv` | Traveller outbox (filter by disruption, language, category, channel, PNR); CSV export |
 | POST | `/api/assistant` | Multilingual voice/text assistant |
+| POST | `/api/tts`, `/api/transcribe` | Read a message aloud in 6 languages (edge-tts, no key) / speech-to-text fallback (Gemini) |
+| GET | `/api/weather`, `/api/live-flights` | Current weather per station (+ source) / live ADS-B aircraft |
 | GET/POST | `/api/crowd`, `/api/crowd/analyze` | Crowd density / Gemini Vision |
 | GET | `/api/audit`, `/api/graph` | Audit trail, LangGraph Mermaid |
 

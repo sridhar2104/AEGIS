@@ -28,6 +28,7 @@ async def feed_loop() -> None:
         try:
             feeds.weather_tick(twin)
             readings = feeds.asset_tick(twin)
+            feeds.status_tick(twin)
             for sig in sentinel.detect(twin):
                 graph_mod.get_orchestrator().on_signal(sig)
             bus.emit("tick", {"sim_now": twin.sim_now(), "rate": twin.rate, "paused": twin.paused_at is not None,
@@ -40,13 +41,15 @@ async def feed_loop() -> None:
 async def live_weather_refresh() -> None:
     while True:
         data = await asyncio.to_thread(feeds.fetch_live_weather)
+        log.info("live weather refresh: %s", "ok (" + ", ".join(data) + ")" if data else "unavailable, retry in 60 s")
         if data:
             twin.weather_live = data
             twin.weather_source = "open-meteo (live)"
         else:
-            twin.weather_live = None
-            twin.weather_source = "simulated baseline"
-        await asyncio.sleep(600)
+            # keep the last good live reading if we have one; retry soon instead of waiting 10 minutes
+            if not twin.weather_live:
+                twin.weather_source = "simulated baseline"
+        await asyncio.sleep(600 if data else 60)
 
 
 @asynccontextmanager
@@ -199,14 +202,16 @@ def inject(name: str):
     if name not in feeds.SCENARIOS:
         _404("scenario")
     sc = feeds.SCENARIOS[name]
-    key = f"weather:{sc['station']}" if sc["kind"] == "weather" else f"asset:{sc['asset']}"
+    key = sc.get("key") or (f"weather:{sc['station']}" if sc["kind"] == "weather" else f"asset:{sc['asset']}")
     # One incident per failed asset / storm: while it is still open, a repeat injection would be a duplicate.
     open_d = _open_incident(key)
     if open_d:
-        hint = ("mark its work order repaired (Work Orders tab)" if open_d.get("kind") == "asset"
-                else "use the 'Storm clears early / Storm extends' buttons")
-        raise HTTPException(409, f"Already being handled as {open_d['id']} ({open_d.get('status', '').replace('_', ' ')}). "
-                                 f"To start a new one, {hint} or click ⟲ Reset.")
+        state = {"awaiting_approval": "waiting for your approval", "recovering": "plan running"}.get(
+            open_d.get("status"), open_d.get("status", "").replace("_", " "))
+        hint = ("Mark its work order repaired in Work orders" if open_d.get("kind") == "asset"
+                else "Update it with Storm clears early or Storm lasts longer")
+        raise HTTPException(409, f"This event is already open ({open_d['id']}, {state}). "
+                                 f"{hint}, or click ⟲ Reset to start again.")
     # previous incident on this asset is finished → close it and let the Sentinel detect a fresh failure
     for d in twin.disruptions.values():
         if d.get("key") == key and d.get("status") not in ("resolved", "rejected"):
@@ -401,6 +406,24 @@ def assistant(body: dict = Body(...)):
     if pnr not in twin.pnr_idx:
         _404("PNR")
     return passenger.assistant(twin, pnr, body.get("text", ""), body.get("lang"))
+
+
+@app.post("/api/transcribe")
+def transcribe(body: dict = Body(...)):
+    """Voice input fallback: a short WAV recording from the traveller page → text (Gemini speech-to-text)."""
+    import base64
+
+    names = {"en": "English (India)", "hi": "Hindi", "ta": "Tamil", "te": "Telugu", "bn": "Bengali", "mr": "Marathi"}
+    raw = body.get("audio_base64") or ""
+    if not raw:
+        raise HTTPException(400, "audio_base64 required")
+    audio = base64.b64decode(raw.split(",")[-1])
+    if len(audio) > 6_000_000:
+        raise HTTPException(413, "recording too long; keep it under 20 seconds")
+    text, src = llm.transcribe(audio, body.get("mime") or "audio/wav", names.get(body.get("lang") or "en", "English"))
+    if text is None:
+        raise HTTPException(503, "Speech recognition is unavailable right now (Gemini not reachable). Please type your question.")
+    return {"text": text, "source": src}
 
 
 @app.get("/api/sample-pnrs")
